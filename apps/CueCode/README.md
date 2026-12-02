@@ -1,0 +1,186 @@
+# CueCode
+
+Native iPhone programming workspace by Aaron Wade / WadeLightingTools.
+
+CueCode is for breaking down tracks, placing programming cues, and playing media with configurable LTC timecode and audio routing. It uses an original interface and implementation inspired by the workflow discussed for CuePoints.
+
+**Development build 0.1.** Built and run on the iPhone Duo simulator with Xcode 27.3. The app target supports iOS 17 and later. Installing it on a physical phone requires development signing. Wired output, console lock, and reference-video alignment remain hardware checks.
+
+## Generator
+
+The same **Generator On/Off** state is available as a button in the workspace and as a switch in **Track & TC**. The workspace button pauses output and applies the change immediately; settings drafts apply when saved.
+
+| File selection | Generator | LTC signal |
+| --- | --- | --- |
+| No timecode in file | On | Generate LTC using the track's start timecode and frame rate |
+| No timecode in file | Off | No timecode; LTC-assigned outputs are silent |
+| Timecode on left | Automatically turns Off | Pass through the recorded left channel |
+| Timecode on right | Automatically turns Off | Pass through the recorded right channel |
+| A stripe is selected, then Generator is manually turned On | On | Generate new LTC instead of passing through the stripe |
+
+Selecting a recorded LTC channel always excludes that channel from the music mix, including when generated LTC overrides it. Selecting “No timecode in file” preserves the current generator switch; it does not unexpectedly turn generation back on.
+
+This version relies on the user's declaration of the source stripe. It does not automatically decode recorded LTC or detect its start address and frame rate. Enter those values to match the file so cue labels remain correct.
+
+## Start time and pre-roll
+
+**Music starts at** is the timecode address of media frame zero, independently editable per track.
+
+Pre-roll has exactly four options: **0, 1, 2, or 3 seconds**. Zero disables it. Pre-roll is active only while the generator is on. The remembered choice remains when the generator is switched off.
+
+For example, a start of **01:00:00:00** with three-second pre-roll produces:
+
+| Point | Generated timecode | Music |
+| --- | --- | --- |
+| Transport begins | 00:59:57:00 | Silent |
+| Three seconds later | 01:00:00:00 | Media begins |
+
+Start addresses near midnight wrap correctly. Pausing stops music and LTC. Returning to start returns to the beginning of active pre-roll. Frame stepping pauses playback. Turning off the generator preserves pre-roll cues at their original addresses for editing and CSV export. Their seek buttons become available again when generated pre-roll resumes. Move earlier cues before shortening the saved pre-roll interval.
+
+The first implementation supports **24, 25, and 30 fps non-drop**. Fractional rates and drop-frame numbering are not implemented.
+
+## Audio configuration
+
+Each available physical output has one assignment:
+
+- Track Audio Left
+- Track Audio Right
+- Track Audio Mono
+- LTC
+- Mute
+
+Quick presets provide stereo music, LTC left / mono music right, mono music left / LTC right, and stereo music plus LTC on channel 3 when enough outputs are connected. Track and LTC gains are independent. Presets change assignments, not the generator switch.
+
+On a two-channel connection, one channel of LTC leaves one channel for mono music. Stereo music and a separate LTC feed require at least three outputs.
+
+For a declared LTC stripe, the remaining clean music channel supplies both logical music sides. Mono averages clean left/right audio for ordinary stereo files. Mono sources duplicate their one audio channel.
+
+The engine uses the **active iOS audio route** and its reported channel count. It does not reproduce a desktop application's arbitrary three-device selection or macOS Aggregate Devices. Extra interface channels are muted until assigned. A map requiring more channels than the current output blocks playback; it is not silently downmixed.
+
+Active LTC requires a wired route. Built-in speakers and wireless routes are blocked when an LTC signal is assigned. A route change, interruption, or move out of the foreground pauses playback. Review routing and prepare again after changing the interface.
+
+## Programming workspace
+
+- Native SwiftUI navigation adapts to the available window size.
+- Compact layout stacks timeline, cue buttons, and cue list.
+- Wider layout places the cue list beside media and timeline.
+- Import one audio or video file per track through Files.
+- Zoom, seek, and step through the decoded music waveform. Selecting a recorded stripe excludes that channel from the waveform and the music mix.
+- Mark Lighting, Video, Audio, Stage, or Note cues while playing.
+- Edit cue number, label, department, absolute timecode, and notes.
+- Filter cues by department and jump to a cue.
+- Reorder tracks and rename the current project.
+- Save locally after each validated edit.
+- Export UTF-8 CSV with proper quoting and spreadsheet-formula protection.
+- Use an original 96-second, 120 BPM practice track generated locally on first launch.
+
+There are no console command, OSC firing, GO, show-calling, or show-operation features.
+
+## Audio implementation
+
+AudioRenderService decodes the first source audio track and writes a disposable multichannel PCM CAF file containing the music and LTC assignments. Both occupy the **same sample timeline**, including pre-roll. One AVAudioPlayerNode plays that file through AVAudioEngine.
+
+The original C encoder computes LTC from absolute sample position, frame rate, and start address. It does not advance timecode using a UI timer. The UI reads the audio player's rendered sample clock.
+
+Generator, routing, gain, offset, frame-rate, or pre-roll changes pause and rebuild the prepared audio. This version prioritizes explicit synchronized output over instantaneous changes to large files. Preparation uses bounded sample blocks and checks disk space.
+
+Video uses a muted, display-only AVPlayerLayer following the audio transport. It has no independent controls that could unmute the original track or bypass routing. Treat it as reference video; presentation synchronization still needs device verification.
+
+## Open and run on a Mac
+
+1. Open **CueCode.xcodeproj**.
+2. Use **Xcode 27.1 or newer with the iOS 27.1 SDK** for Duo's full adaptive display behavior.
+3. Select the CueCode scheme and an iPhone Duo simulator.
+4. Build and run. Check closed, open, rotated, and resized layouts in Device Hub.
+5. For a physical phone, choose your signing team in the app target and select the device.
+6. Connect the intended wired audio interface and verify its channel count in Audio outputs.
+
+The deployment target is iOS 17. An older compatible SDK may compile the base app but does not establish full Duo support. No external Swift packages are required.
+
+When adding or removing source files, regenerate the checked-in Xcode project:
+
+~~~sh
+python3 scripts/generate_xcode_project.py
+~~~
+
+## Verification
+
+Portable C signal tests:
+
+~~~sh
+python3 Tests/test_ltc.py
+~~~
+
+These compile the actual encoder with warnings treated as errors, then use an independent transition decoder to check its PCM. Coverage includes 24/25/30 fps at 44.1/48 kHz, BCD and sync bits, parity, midnight rollover, arbitrary starts, chunk boundaries, invalid inputs, and a long-timeline sample window.
+
+Swift model tests, on a machine with Swift:
+
+~~~sh
+swift test
+~~~
+
+Unsigned simulator build:
+
+~~~sh
+xcodebuild -project CueCode.xcodeproj -scheme CueCode \
+  -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath /tmp/CueCode-DerivedData CODE_SIGNING_ALLOWED=NO build
+~~~
+
+In Xcode, select **CueCode → iPhone Duo**, then choose **Product → Test** to run the iOS integration suite. From the project directory the equivalent command is:
+
+~~~sh
+xcodebuild test -project CueCode.xcodeproj -scheme CueCode \
+  -destination 'platform=iOS Simulator,name=iPhone Duo'
+~~~
+
+On December 2, 2026, 10 Swift model tests, 6 independent LTC encoder tests, and 7 app-hosted integration tests passed. The app-hosted tests ran on the arm64 iPhone Duo simulator with iOS 27.3. They read the rendered PCM for all four pre-roll choices at all three frame rates and both 44.1 and 48 kHz. They also verify both stripe sides, independent levels, six discrete file channels, waveform isolation, transport, audio/video import, cue persistence, and CSV export.
+
+The encoder test's independent decoder checked 468 consecutive LTC frames across its six rate combinations. The iOS tests inspect generated files and the simulator transport. Physical interface outputs and receiving-console lock still require the checks below. The optional CI template lives at **CI/cuecode.yml**.
+
+### Hardware acceptance checks
+
+Use the actual iPhone Duo, interface, cabling, and receiving console:
+
+1. Verify output 1/2 left/right mapping and every configured USB output.
+2. Test Generator On/Off and recorded LTC on either source channel.
+3. Confirm no stripe reaches music, including generator override.
+4. Confirm console lock at 24/25/30 fps and the selected start address.
+5. Check all four pre-roll choices and midnight crossing.
+6. Check play, pause, seek, frame stepping, and end-of-track behavior.
+7. Disconnect/reconnect the interface and trigger an interruption; playback must remain paused until explicitly restarted.
+8. Check reference video alignment and adaptive layout across Duo poses.
+
+## Current boundaries
+
+- One current local project; CSV is a cue sheet, not a media/project archive.
+- One primary media asset per track; the first audio track is decoded.
+- Mono/stereo source audio; unsupported multichannel sources are rejected.
+- No recorded-LTC auto detection or decoding.
+- No fractional/drop-frame formats, MTC, Art-Net, external chase, NDI, or cloud sync.
+- No console-specific project export or CuePoints-native project compatibility.
+- Routing preferences are stored per track in this first iteration.
+- Foreground operation; no background playback mode.
+
+## Source layout
+
+| Path | Purpose |
+| --- | --- |
+| App/Views/ | Adaptive workspace, cue editor, timecode controls, output map |
+| App/Services/ | Persistence, media import, waveform, audio rendering and transport |
+| Core/ | Portable project, cue, frame-rate, routing, and CSV models |
+| CoreC/ | Original portable LTC encoder |
+| Tests/ | Swift core tests and independent PCM LTC tests |
+| AppleTests/ | iOS audio, media, and cue-workflow tests with a one-second reference movie |
+| scripts/ | Reproducible Xcode project generation |
+
+## Technical references
+
+- [CuePoints audio-output workflow](https://cuepoints.com/docs/audio-output)
+- [CuePoints offset and pre-roll](https://cuepoints.com/docs/tracks-media)
+- [Apple: prepare for iPhone Duo](https://developer.apple.com/iphone-duo/prepare/)
+- [Apple: AVAudioPlayerNode](https://developer.apple.com/documentation/avfaudio/avaudioplayernode)
+- [Apple: AVAudioEngine](https://developer.apple.com/documentation/avfaudio/avaudioengine)
+- [SMPTE ST 12-1:2014](https://pub.smpte.org/latest/st12-1/st0012-1-2014.pdf)
+
+Independent source; no CuePoints code, branding, or assets are included.

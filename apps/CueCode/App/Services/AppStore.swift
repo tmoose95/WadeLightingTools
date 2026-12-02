@@ -1,0 +1,332 @@
+import AVFoundation
+import Combine
+import Foundation
+
+/// Owns the on-device project and its copied media. A mutation becomes visible only
+/// after its validated JSON has been written atomically to Application Support.
+@MainActor
+final class AppStore: ObservableObject {
+    @Published private(set) var project: ShowProject
+    @Published var selectedTrackID: UUID?
+    @Published var errorMessage: String?
+    @Published private(set) var isImporting = false
+    @Published private(set) var needsRecovery = false
+
+    private let directoryURL: URL
+    private let mediaDirectoryURL: URL
+    private let projectURL: URL
+    private var canPersist = true
+
+    var selectedTrack: ShowTrack? {
+        project.tracks.first { $0.id == selectedTrackID }
+    }
+
+    init(projectDirectory: URL? = nil) {
+        let manager = FileManager.default
+        let support = manager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+                .appendingPathComponent("Library/Application Support", isDirectory: true)
+        directoryURL = projectDirectory ?? support.appendingPathComponent("CueCode", isDirectory: true)
+        mediaDirectoryURL = directoryURL.appendingPathComponent("Media", isDirectory: true)
+        projectURL = directoryURL.appendingPathComponent("project.json")
+        project = ShowProject.demo()
+        selectedTrackID = project.tracks.first?.id
+
+        do {
+            try manager.createDirectory(at: mediaDirectoryURL, withIntermediateDirectories: true)
+            if manager.fileExists(atPath: projectURL.path) {
+                do {
+                    let data = try Data(contentsOf: projectURL)
+                    project = try JSONDecoder().decode(ShowProject.self, from: data).validated()
+                    selectedTrackID = project.tracks.first?.id
+                } catch {
+                    // Do not overwrite a damaged or newer-format project with demo data.
+                    canPersist = false
+                    needsRecovery = true
+                    errorMessage = "CueCode could not open the saved project. The original file is unchanged. "
+                        + "Use Recover Practice Project to preserve a recovery copy and start again. "
+                        + error.localizedDescription
+                }
+            } else {
+                try installPracticeMedia()
+                try write(project)
+            }
+        } catch {
+            canPersist = false
+            needsRecovery = true
+            errorMessage = "CueCode could not prepare its local files. Your saved project has not been changed. "
+                + error.localizedDescription
+        }
+    }
+
+    func selectTrack(_ id: UUID) {
+        guard project.tracks.contains(where: { $0.id == id }) else { return }
+        selectedTrackID = id
+    }
+
+    @discardableResult
+    func addCue(kind: CueKind, frame: Int64) -> Cue? {
+        guard let trackIndex = selectedTrackIndex else { return nil }
+        var candidate = project
+        let track = candidate.tracks[trackIndex]
+        let existingIntegers = track.cues.compactMap { Int($0.number) }
+        let largest = existingIntegers.filter { $0 >= 0 && $0 < Int.max }.max() ?? 0
+        let number = String(largest + 1)
+        let cue = Cue(
+            number: number,
+            label: "\(kind.displayName) cue",
+            kind: kind,
+            frame: min(max(track.firstPlayableFrame, frame), track.durationFrames)
+        )
+        candidate.tracks[trackIndex].cues.append(cue)
+        return commit(candidate) ? cue : nil
+    }
+
+    func updateCue(_ cue: Cue) {
+        guard let trackIndex = selectedTrackIndex,
+              let cueIndex = project.tracks[trackIndex].cues.firstIndex(where: { $0.id == cue.id }) else { return }
+        var candidate = project
+        candidate.tracks[trackIndex].cues[cueIndex] = cue
+        _ = commit(candidate)
+    }
+
+    func deleteCue(_ id: UUID) {
+        guard let trackIndex = selectedTrackIndex else { return }
+        var candidate = project
+        candidate.tracks[trackIndex].cues.removeAll { $0.id == id }
+        _ = commit(candidate)
+    }
+
+    func updateTrack(_ track: ShowTrack) {
+        guard let index = project.tracks.firstIndex(where: { $0.id == track.id }) else { return }
+        var candidate = project
+        candidate.tracks[index] = track
+        _ = commit(candidate)
+    }
+
+    func renameProject(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var candidate = project
+        candidate.name = trimmed
+        _ = commit(candidate)
+    }
+
+    func deleteTrack(_ id: UUID) {
+        guard let index = project.tracks.firstIndex(where: { $0.id == id }) else { return }
+        var candidate = project
+        candidate.tracks.remove(at: index)
+        if commit(candidate), selectedTrackID == id {
+            selectedTrackID = candidate.tracks.first?.id
+        }
+        // Media is deliberately retained: deleting a setlist row is not permission
+        // to destroy the only on-device copy of a rehearsal recording.
+    }
+
+    func moveTrack(fromOffsets offsets: IndexSet, toOffset destination: Int) {
+        guard !offsets.isEmpty,
+              offsets.allSatisfy({ project.tracks.indices.contains($0) }),
+              destination >= 0, destination <= project.tracks.count else { return }
+        var candidate = project
+        let moving = offsets.sorted().map { candidate.tracks[$0] }
+        for index in offsets.sorted(by: >) { candidate.tracks.remove(at: index) }
+        let adjusted = destination - offsets.filter { $0 < destination }.count
+        candidate.tracks.insert(contentsOf: moving, at: adjusted)
+        _ = commit(candidate)
+    }
+
+    /// Copies media without changing its channels. Playback routing is handled
+    /// by the audio engine. Importing does not automatically identify an LTC stripe.
+    func importMedia(url: URL) async {
+        guard !isImporting else { return }
+        guard canPersist else {
+            reportReadOnly()
+            return
+        }
+        isImporting = true
+        defer { isImporting = false }
+
+        let hasScope = url.startAccessingSecurityScopedResource()
+        defer { if hasScope { url.stopAccessingSecurityScopedResource() } }
+
+        var copiedURL: URL?
+        var didCommit = false
+        defer {
+            if !didCommit, let copiedURL {
+                try? FileManager.default.removeItem(at: copiedURL)
+            }
+        }
+
+        do {
+            try Task.checkCancellation()
+            let originalExtension = url.pathExtension.lowercased()
+            let safeExtension = originalExtension.unicodeScalars.allSatisfy {
+                CharacterSet.alphanumerics.contains($0)
+            } && originalExtension.count <= 12 && !originalExtension.isEmpty
+                ? originalExtension : "media"
+            let filename = UUID().uuidString + "." + safeExtension
+            let destination = mediaDirectoryURL.appendingPathComponent(filename)
+            copiedURL = destination
+
+            // A large local/cloud-provider copy must not freeze cue editing.
+            let copyTask = Task.detached(priority: .userInitiated) {
+                let coordinator = NSFileCoordinator()
+                var coordinationError: NSError?
+                var copyError: Error?
+                coordinator.coordinate(readingItemAt: url, options: .withoutChanges, error: &coordinationError) { readableURL in
+                    do {
+                        try FileManager.default.copyItem(at: readableURL, to: destination)
+                    } catch {
+                        copyError = error
+                    }
+                }
+                if let coordinationError { throw coordinationError }
+                if let copyError { throw copyError }
+            }
+            try await copyTask.value
+            try Task.checkCancellation()
+
+            let asset = AVURLAsset(url: destination)
+            let duration = try await asset.load(.duration)
+            let seconds = duration.seconds
+            guard seconds.isFinite, seconds > 0, seconds <= 86_400 else {
+                throw StoreError.unsupportedDuration
+            }
+            guard try await asset.load(.isPlayable) else {
+                throw StoreError.unplayableMedia
+            }
+            let videos = try await asset.loadTracks(withMediaType: .video)
+            let rate = FrameRate.fps30
+            let title = url.deletingPathExtension().lastPathComponent
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let track = ShowTrack(
+                name: title.isEmpty ? "Imported media" : title,
+                rate: rate,
+                durationFrames: max(1, rate.frames(forSeconds: seconds)),
+                timecodeStartFrames: 0,
+                mediaFilename: filename,
+                isVideo: !videos.isEmpty
+            )
+            try Task.checkCancellation()
+            var candidate = project
+            candidate.tracks.append(track)
+            if commit(candidate) {
+                didCommit = true
+                selectedTrackID = track.id
+            }
+        } catch is CancellationError {
+            // A cancelled selection leaves the previous project and media intact.
+        } catch {
+            errorMessage = "The media was not imported. " + error.localizedDescription
+        }
+    }
+
+    func mediaURL(for track: ShowTrack) -> URL? {
+        guard let filename = track.mediaFilename else { return nil }
+        // Defend here as well as at JSON validation, because views can draft tracks.
+        guard !filename.isEmpty, !filename.hasPrefix("."),
+              !filename.contains("/"), !filename.contains("\\"),
+              !filename.contains(":"), !filename.contains("%") else { return nil }
+        let url = mediaDirectoryURL.appendingPathComponent(filename)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    func exportCSV() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CueCode-Exports", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
+        let safeName = String(project.name.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }.prefix(80))
+        let basename = safeName.isEmpty ? "project" : safeName
+        let filename = "CueCode-\(basename)-\(UUID().uuidString.prefix(8)).csv"
+        let url = directory.appendingPathComponent(filename)
+        try Data(CueCSV.export(project: project).utf8).write(to: url, options: .atomic)
+        return url
+    }
+
+    /// Recovery is explicit. A successful copy must exist before replacing the
+    /// unreadable original. The copy is retained in Application Support/CueCode.
+    func recoverWithPracticeShow() {
+        guard needsRecovery, !isImporting else { return }
+        do {
+            let manager = FileManager.default
+            try manager.createDirectory(at: mediaDirectoryURL, withIntermediateDirectories: true)
+            var recoveryName: String?
+            if manager.fileExists(atPath: projectURL.path) {
+                let name = "project-recovery-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(8)).json"
+                try manager.copyItem(at: projectURL, to: directoryURL.appendingPathComponent(name))
+                recoveryName = name
+            }
+            try installPracticeMedia()
+            let fresh = ShowProject.demo()
+            try write(fresh)
+            project = fresh
+            selectedTrackID = fresh.tracks.first?.id
+            canPersist = true
+            needsRecovery = false
+            errorMessage = recoveryName.map {
+                "Practice project opened. The previous file was preserved as \($0)."
+            }
+        } catch {
+            canPersist = false
+            needsRecovery = true
+            errorMessage = "Recovery could not finish. The previous project was not discarded. "
+                + error.localizedDescription
+        }
+    }
+
+    private var selectedTrackIndex: Int? {
+        project.tracks.firstIndex { $0.id == selectedTrackID }
+    }
+
+    private func commit(_ candidate: ShowProject) -> Bool {
+        guard canPersist else {
+            reportReadOnly()
+            return false
+        }
+        do {
+            try write(candidate)
+            project = candidate
+            return true
+        } catch {
+            errorMessage = "Your change was not saved. The previous project is still intact. "
+                + error.localizedDescription
+            return false
+        }
+    }
+
+    private func write(_ candidate: ShowProject) throws {
+        try candidate.validated()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(candidate)
+        try data.write(to: projectURL, options: .atomic)
+    }
+
+    private func installPracticeMedia() throws {
+        let destination = mediaDirectoryURL.appendingPathComponent("Practice.wav")
+        guard !FileManager.default.fileExists(atPath: destination.path) else { return }
+        if let bundled = Bundle.main.url(forResource: "Practice", withExtension: "wav") {
+            try FileManager.default.copyItem(at: bundled, to: destination)
+        } else {
+            try PracticeMedia.ensure(at: destination)
+        }
+    }
+
+    private func reportReadOnly() {
+        errorMessage = "Editing is paused to protect the saved project. Use Recover Practice Project to "
+            + "make a recovery copy before starting a fresh practice project."
+    }
+
+    private enum StoreError: LocalizedError {
+        case unsupportedDuration, unplayableMedia
+        var errorDescription: String? {
+            switch self {
+            case .unsupportedDuration:
+                return "Choose a local audio or video file with a duration between one frame and 24 hours."
+            case .unplayableMedia:
+                return "iOS cannot play this media file. Try an ordinary WAV, MP3, M4A, MOV, or MP4 file."
+            }
+        }
+    }
+}

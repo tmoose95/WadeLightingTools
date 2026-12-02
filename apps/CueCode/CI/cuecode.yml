@@ -1,0 +1,43 @@
+name: CueCode
+
+on:
+  pull_request:
+    paths:
+      - "apps/CueCode/**"
+      - ".github/workflows/cuecode.yml"
+  push:
+    branches: [main]
+    paths:
+      - "apps/CueCode/**"
+      - ".github/workflows/cuecode.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cuecode-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-build:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/CueCode
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: xcodebuild -version
+      - name: Verify LTC signal
+        run: python3 Tests/test_ltc.py
+      - name: Test portable Swift core
+        run: swift test
+      - name: Build iOS simulator application
+        run: >-
+          xcodebuild -quiet -project CueCode.xcodeproj -scheme CueCode
+          -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'
+          -derivedDataPath "$RUNNER_TEMP/CueCode-DerivedData"
+          CODE_SIGNING_ALLOWED=NO build

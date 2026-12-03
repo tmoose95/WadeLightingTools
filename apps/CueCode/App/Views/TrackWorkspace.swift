@@ -7,6 +7,7 @@ struct TrackWorkspace: View {
     @EnvironmentObject private var handoff: ProjectHandoffSync
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.layoutDirection) private var direction
     let track: ShowTrack
     let browseProjects: () -> Void
     let browseTracks: () -> Void
@@ -33,7 +34,9 @@ struct TrackWorkspace: View {
     @State private var zoom: Double = 1
     @State private var lastMarked: String?
     @State private var division: CGRect?
-    @State private var partiallyOpen: Bool?
+    @State private var hinge: WorkspaceHingePose?
+    @State private var orientation: UIInterfaceOrientation = .unknown
+    @State private var showsTransportDetails = false
 
     private var visibleCues: [Cue] {
         track.sortedCues.filter { filter == nil || $0.tagID == filter?.id }
@@ -63,13 +66,19 @@ struct TrackWorkspace: View {
                     .onHingeChange { _, context in
                         // A fold can change without resizing the window. Switch
                         // interaction modes once per pose, never once per degree.
-                        let bent = context.hinge.map { $0.status == .partiallyOpen }
-                        if bent != partiallyOpen { partiallyOpen = bent }
+                        let pose = context.hinge.flatMap { hinge -> WorkspaceHingePose? in
+                            if hinge.status == .fullyOpen { return .fullyOpen }
+                            if hinge.status == .partiallyOpen { return .partiallyOpen }
+                            if hinge.status == .closed { return .closed }
+                            return nil
+                        }
+                        if pose != hinge { hinge = pose }
                     }
             } else {
                 workspace
             }
         }
+        .background { WorkspaceOrientationReader(orientation: $orientation).allowsHitTesting(false).accessibilityHidden(true) }
         .sheet(item: $editingCue) { cue in
             CueEditorSheet(track: track, cue: cue, tags: store.project.availableTags) { updated in store.updateCue(updated) }
                 .onAppear { DebugLog.shared.record("navigation", "cue_editor.open") }
@@ -126,35 +135,60 @@ struct TrackWorkspace: View {
 
     private var workspace: some View {
         GeometryReader { proxy in
-            let layout = WorkspaceLayout(size: proxy.size, regularWidth: horizontalSizeClass == .regular && !typeSize.isAccessibilitySize,
-                                         division: partiallyOpen == false ? nil : division,
-                                         isPad: UIDevice.current.userInterfaceIdiom == .pad)
-            Group {
-                switch layout {
-                case .studio:
-                    studio(size: proxy.size)
-                case .tablet:
-                    tablet(size: proxy.size)
-                case .book(let firstWidth, let gap):
-                    HStack(spacing: gap) {
-                        foldMonitor.frame(width: firstWidth)
-                        foldControls
+            let placement = WorkspaceTransportPlacement(hinge: hinge, orientation: orientation,
+                                                        isPhone: UIDevice.current.userInterfaceIdiom == .phone)
+            let fold = hinge == .partiallyOpen || hinge == nil ? division : nil
+            WorkspaceTransportDock(placement: placement) {
+                GeometryReader { content in
+                    let layout = WorkspaceLayout(size: content.size, regularWidth: horizontalSizeClass == .regular && !typeSize.isAccessibilitySize,
+                                                 division: fold, isPad: UIDevice.current.userInterfaceIdiom == .pad)
+                    workspaceContent(layout, size: content.size)
+                        .onChange(of: layout.diagnosticName, initial: true) { _, name in
+                            DebugLog.shared.record("workspace", "layout", details: [
+                                "mode": name, "widthPoints": String(Int(content.size.width)),
+                                "heightPoints": String(Int(content.size.height))
+                            ])
+                        }
+                }
+            } transport: {
+                if placement == .bottom {
+                    bottomTransport
+                } else {
+                    let rail = WorkspaceRightRailSpace(windowWidth: proxy.size.width, division: fold)
+                    HStack(spacing: 0) {
+                        Color.clear.frame(width: rail.leftClearance).accessibilityHidden(true)
+                        rightTransport(height: proxy.size.height, width: rail.width, division: fold)
+                            .environment(\.layoutDirection, direction)
+                        Color.clear.frame(width: rail.rightClearance).accessibilityHidden(true)
                     }
-                case .tabletop(let firstHeight, let gap):
-                    VStack(spacing: gap) {
-                        foldMonitor.frame(height: firstHeight)
-                        foldControls
-                    }
-                case .compact:
-                    compactWorkspace(height: proxy.size.height)
+                    .environment(\.layoutDirection, .leftToRight)
                 }
             }
-            .onChange(of: layout.diagnosticName, initial: true) { _, name in
-                DebugLog.shared.record("workspace", "layout", details: [
-                    "mode": name, "widthPoints": String(Int(proxy.size.width)),
-                    "heightPoints": String(Int(proxy.size.height))
-                ])
+            .onChange(of: placement, initial: true) { _, edge in
+                DebugLog.shared.record("workspace", "transport", details: ["placement": edge.rawValue])
             }
+        }
+    }
+
+    @ViewBuilder private func workspaceContent(_ layout: WorkspaceLayout, size: CGSize) -> some View {
+        switch layout {
+        case .studio:
+            studio(size: size)
+        case .tablet:
+            tablet(size: size)
+        case .book(let firstWidth, let gap):
+            HStack(spacing: gap) {
+                foldMonitor.environment(\.layoutDirection, direction).frame(width: firstWidth)
+                foldControls.environment(\.layoutDirection, direction)
+            }
+            .environment(\.layoutDirection, .leftToRight)
+        case .tabletop(let firstHeight, let gap):
+            VStack(spacing: gap) {
+                foldMonitor.frame(height: firstHeight)
+                foldControls
+            }
+        case .compact:
+            compactWorkspace(height: size.height)
         }
     }
 
@@ -270,18 +304,15 @@ struct TrackWorkspace: View {
     }
 
     private func compactWorkspace(height: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    titleBar
-                    signalControls
-                    monitor(wide: false, waveformHeight: height < 500 ? 76 : 105)
-                    markPanel
-                    cuePanel
-                }
-                .padding(.horizontal, 12).padding(.vertical, 6)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                titleBar
+                signalControls
+                monitor(wide: false, waveformHeight: height < 500 ? 76 : 105)
+                markPanel
+                cuePanel
             }
-            transportBar
+            .padding(.horizontal, 12).padding(.vertical, 6)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("compactWorkspace")
@@ -303,7 +334,6 @@ struct TrackWorkspace: View {
                 ScrollView {
                     VStack(spacing: 12) {
                         monitor(wide: true, waveformHeight: 92)
-                        transportBar
                         markPanel
                         cuePanel
                     }
@@ -317,13 +347,8 @@ struct TrackWorkspace: View {
 
     private func studioLower(width: CGFloat) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            ScrollView {
-                VStack(spacing: 12) {
-                    transportBar
-                    markPanel
-                }
-            }
-            .frame(width: min(380, width * 0.40))
+            ScrollView { markPanel }
+                .frame(width: min(380, width * 0.40))
             ScrollView { cuePanel }
         }
     }
@@ -340,7 +365,6 @@ struct TrackWorkspace: View {
                 ScrollView {
                     VStack(spacing: 14) {
                         monitor(wide: timelineWidth >= 600, waveformHeight: min(210, max(112, size.height * 0.23)))
-                        transportBar
                         markPanel
                     }
                 }
@@ -374,7 +398,6 @@ struct TrackWorkspace: View {
         GeometryReader { pane in
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    transportBar
                     signalControls
                     if pane.size.width >= 580 && !typeSize.isAccessibilitySize {
                         HStack(alignment: .top, spacing: 12) {
@@ -476,60 +499,163 @@ struct TrackWorkspace: View {
         }
     }
 
-    private var transportBar: some View {
-        VStack(spacing: 4) {
-            HStack(spacing: 0) {
-                Button { playback.stop() } label: {
-                    Image(systemName: "backward.end.fill").frame(width: 44, height: 46)
-                }
-                .accessibilityLabel("Return to start")
-                Spacer(minLength: 0)
-                Button { playback.step(frames: -1) } label: {
-                    Image(systemName: "backward.frame.fill").frame(width: 44, height: 46)
-                }
-                .accessibilityLabel("Previous frame")
-                Button { playback.toggle() } label: {
-                    Image(systemName: playback.isPlaying || playback.playAfterPreparation ? "pause.fill" : "play.fill")
-                        .font(.title3.bold()).frame(minWidth: 60, minHeight: 44)
-                        .foregroundStyle(CueTheme.background)
-                        .background(CueTheme.accent, in: Capsule())
-                }
-                .accessibilityLabel(playback.playAfterPreparation ? "Cancel pending playback" : (playback.isPlaying ? "Pause" : "Play"))
-                .disabled(playback.isAwaitingDownload || (track.cuePointsCSV != nil && track.mediaFilename == nil))
-                Button { playback.step(frames: 1) } label: {
-                    Image(systemName: "forward.frame.fill").frame(width: 44, height: 46)
-                }
-                .accessibilityLabel("Next frame")
-                Spacer(minLength: 0)
-                Circle().fill(playback.isPlaying ? CueTheme.trace : CueTheme.muted.opacity(0.6))
-                    .frame(width: 6, height: 6).padding(.trailing, 4)
-                Text(playback.isPlaying ? "Play" : (playback.isPreparing ? "Prep" : (playback.isPrepared ? "Hold" : "Idle")))
-                    .font(.caption2.bold()).foregroundStyle(CueTheme.muted)
+    private var needsLink: Bool { track.cuePointsCSV != nil && track.mediaFilename == nil }
+
+    private var startControl: some View {
+        Button { playback.stop() } label: {
+            Image(systemName: "backward.end.fill").frame(width: 44, height: 44)
+        }
+        .accessibilityLabel("Return to start").accessibilityIdentifier("transportStart")
+    }
+
+    private var previousControl: some View {
+        Button { playback.step(frames: -1) } label: {
+            Image(systemName: "backward.frame.fill").frame(width: 44, height: 44)
+        }
+        .accessibilityLabel("Previous frame").accessibilityIdentifier("transportPrevious")
+    }
+
+    private var playControl: some View {
+        Button { playback.toggle() } label: {
+            Image(systemName: playback.isPlaying || playback.playAfterPreparation ? "pause.fill" : "play.fill")
+                .font(.title3.bold()).frame(width: 44, height: 44)
+                .foregroundStyle(CueTheme.background)
+                .background(CueTheme.accent, in: Capsule())
+        }
+        .accessibilityLabel(playback.playAfterPreparation ? "Cancel pending playback" : (playback.isPlaying ? "Pause" : "Play"))
+        .accessibilityIdentifier("transportPlayPause")
+        .disabled(playback.isAwaitingDownload || needsLink)
+    }
+
+    private var nextControl: some View {
+        Button { playback.step(frames: 1) } label: {
+            Image(systemName: "forward.frame.fill").frame(width: 44, height: 44)
+        }
+        .accessibilityLabel("Next frame").accessibilityIdentifier("transportNext")
+    }
+
+    private var linkControl: some View {
+        Button(action: linkMedia) {
+            VStack(spacing: 1) {
+                Image(systemName: "link")
+                if !typeSize.isAccessibilitySize { Text("Link").font(.caption2) }
             }
-            .buttonStyle(.plain)
-            if playback.isPreparing {
-                ProgressView(value: playback.preparationProgress)
-                    .accessibilityLabel("Preparing routed audio")
-            }
-            if track.cuePointsCSV != nil && track.mediaFilename == nil {
-                Button("Link Media…", systemImage: "link", action: linkMedia)
-                    .disabled(store.isImporting)
-                    .accessibilityIdentifier("linkCuePointsMedia")
-            }
-            if let status = handoff.selectedMediaStatus {
-                HStack(spacing: 8) {
-                    if handoff.downloadingSelectedMedia { ProgressView().controlSize(.small) }
-                    Text(status).font(.footnote)
-                    Spacer(minLength: 0)
-                    if !handoff.downloadingSelectedMedia {
-                        Button("Retry") { handoff.retrySelectedMedia() }
+            .frame(width: 44, height: 44)
+        }
+        .accessibilityLabel("Link Media").accessibilityIdentifier("linkCuePointsMedia")
+        .disabled(store.isImporting)
+    }
+
+    private var stateText: String {
+        if playback.isPreparing { return "Preparing routed audio" }
+        if playback.isPlaying { return "Playing" }
+        return playback.isPrepared ? "Ready" : "Idle"
+    }
+
+    private var statusControl: some View {
+        Button { showsTransportDetails = true } label: {
+            Group {
+                if playback.isPreparing {
+                    ProgressView(value: playback.preparationProgress).progressViewStyle(.circular)
+                } else if handoff.downloadingSelectedMedia {
+                    ProgressView().controlSize(.small)
+                } else {
+                    if handoff.selectedMediaStatus != nil {
+                        Image(systemName: "icloud")
+                    } else if typeSize.isAccessibilitySize {
+                        Image(systemName: "info.circle")
+                    } else {
+                        Text(playback.isPlaying ? "Play" : (playback.isPrepared ? "Hold" : "Idle"))
+                            .font(.caption.weight(.medium))
                     }
                 }
             }
+            .frame(width: 44, height: 44)
         }
-        .padding(.horizontal, 12).padding(.vertical, 7)
-        .background(CueTheme.panel, in: RoundedRectangle(cornerRadius: 17))
-        .overlay { RoundedRectangle(cornerRadius: 17).strokeBorder(CueTheme.line) }
+        .accessibilityLabel("Playback information")
+        .accessibilityValue(handoff.selectedMediaStatus ?? stateText)
+        .popover(isPresented: $showsTransportDetails) {
+            ViewThatFits(in: .vertical) {
+                transportDetails.fixedSize(horizontal: false, vertical: true)
+                ScrollView { transportDetails }
+            }
+            .padding()
+        }
+    }
+
+    private var transportDetails: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(stateText).font(.headline)
+            if playback.isPreparing {
+                ProgressView(value: playback.preparationProgress).accessibilityLabel("Preparing routed audio")
+            }
+            if let status = handoff.selectedMediaStatus {
+                Text(status)
+                if !handoff.downloadingSelectedMedia {
+                    Button("Retry") { handoff.retrySelectedMedia() }
+                }
+            }
+        }
+    }
+
+    private var bottomTransport: some View {
+        HStack(spacing: 4) {
+            startControl
+            previousControl
+            playControl
+            nextControl
+            if needsLink { linkControl }
+            statusControl
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity).padding(.vertical, 4)
+        .background(CueTheme.panel)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("transportBottom")
+    }
+
+    private func rightTransport(height: CGFloat, width: CGFloat, division: CGRect?) -> some View {
+        let fold = division.flatMap { rect in
+            rect.width > rect.height && rect.minY > 0 && rect.maxY < height ? rect : nil
+        }
+        return VStack(spacing: 0) {
+            if let fold {
+                railSection(height: fold.minY, controls: 2) {
+                    startControl
+                    previousControl
+                }
+                Color.clear.frame(height: fold.height).accessibilityHidden(true)
+                railSection(height: height - fold.maxY, controls: needsLink ? 4 : 3) {
+                    playControl
+                    nextControl
+                    if needsLink { linkControl }
+                    statusControl
+                }
+            } else {
+                railSection(height: height, controls: needsLink ? 6 : 5) {
+                    startControl
+                    previousControl
+                    playControl
+                    nextControl
+                    if needsLink { linkControl }
+                    statusControl
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .frame(width: width).frame(maxHeight: .infinity)
+        .background(CueTheme.panel)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("transportRight")
+    }
+
+    @ViewBuilder private func railSection<Controls: View>(height: CGFloat, controls: Int,
+                                                          @ViewBuilder buttons: () -> Controls) -> some View {
+        let stack = VStack(spacing: 0, content: buttons)
+        if height < CGFloat(controls) * 44 {
+            ScrollView { stack }
+                .frame(height: max(0, height)).clipped()
+        } else {
+            stack.frame(height: height)
+        }
     }
 
     @ViewBuilder private var upcomingCue: some View {

@@ -8,6 +8,7 @@ struct MainView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.layoutDirection) private var direction
     @StateObject private var diagnostics = DebugReportSettings()
     @StateObject private var handoff = ProjectHandoffSync()
     @State private var showsImporter = false
@@ -47,6 +48,7 @@ struct MainView: View {
                         HStack(spacing: 0) {
                             if pinned, let width = sidebarWidth {
                                 trackNavigation(pinned: true)
+                                    .environment(\.layoutDirection, direction)
                                     .frame(width: width)
                                     .accessibilityIdentifier("projectTrackSidebar")
                                 Divider()
@@ -63,8 +65,10 @@ struct MainView: View {
                                 linkMedia: { chooseFile(.linkMedia(store.project.id, track.id)) },
                                 exportCues: exportCSV, exportCuePoints: exportCuePointsCSV,
                                 exportFolder: { chooseFile(.exportFolder(store.project.id)) }, openSettings: { showsSettings = true })
+                                    .environment(\.layoutDirection, direction)
                             }
                         }
+                        .environment(\.layoutDirection, .leftToRight)
                         .accessibilityHidden(presentsTracks)
                         .allowsHitTesting(!presentsTracks)
                         if presentsTracks {

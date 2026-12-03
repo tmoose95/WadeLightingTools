@@ -106,7 +106,9 @@ There are no console command, OSC firing, GO, show-calling, or show-operation fe
 
 The exchange preserves the track names and cue data present in the source CSV, including cue numbering, absolute frame addresses, labels, notes, marker types and supplied fade fields. A CuePoints export can omit tracks with no cue rows. Its native project settings and secondary media references are outside the CSV. CodeCues does not read or write native `.cptsp` projects.
 
-Cue numbering depends on the CuePoints export mode. In a two-track check, the CSVs from CodeCues contained cue numbers `11.5` and `12`. After merging those cues into existing tracks, CuePoints’ **Single Cuelist** CSV numbered the returned rows `2` and `4` in setlist order. Both edited timecodes, labels and notes survived. Keep the CodeCues CSV as the reference when the programming cue numbers matter.
+To verify returned cue numbers in CuePoints, reopen the saved project and show the **CUE** and **NOTE** columns. In a two-track test, the reopened project retained cue `11.5` at `01:00:01:03` and cue `12` at `02:00:00:03`, along with their edited labels, notes and marker types. CuePoints’ **Single Cuelist** CSV numbered those same rows `2` and `4` in setlist order. The stored programming cue numbers remained `11.5` and `12`.
+
+In CuePoints 2.0.33, **Save Template** saved marker presets only. The tested template contained no tracks, cues or media.
 
 ## Debug reports during testing
 

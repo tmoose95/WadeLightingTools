@@ -90,10 +90,10 @@ final class WorkspaceLayoutTests: XCTestCase {
     }
 
     func testASeparateSignalPodOverridesTheDuoFallbackWithoutLosingTheClockStackExclusion() {
-        let window = CGSize(width: 669, height: 951)
-        let stack = CGRect(x: 525, y: 0, width: 144, height: 80)
-        // Deliberately offset the individual pod from the nominal 48pt centerline.
-        let pod = CGRect(x: 589, y: 20, width: 48, height: 44)
+        let window = CGSize(width: 466, height: 678)
+        let stack = CGRect(x: 382, y: 0, width: 84, height: 160)
+        // The pod is left of both the aggregate midpoint and the default 48pt centerline.
+        let pod = CGRect(x: 388, y: 100, width: 48, height: 44)
         let layout = WorkspaceRailGeometry(size: window, safeInsets: .zero, division: nil,
                                            occlusions: [stack, pod], statusFrame: stack, hasSideStatusColumn: true)
         XCTAssertEqual(layout.controlsFrame.midX, pod.midX, accuracy: 1)

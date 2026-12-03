@@ -59,7 +59,7 @@ struct SectionHeading: View {
 }
 
 extension CueTag {
-    var color: Color { builtIn?.color ?? CueTheme.trace }
+    var color: Color { paletteColor.color }
 }
 
 struct TagPill: View {
@@ -85,4 +85,20 @@ struct ShareSheet: UIViewControllerRepresentable {
         UIActivityViewController(activityItems: [url], applicationActivities: nil)
     }
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+extension CueTagColor {
+    var color: Color {
+        switch self {
+        case .amber: CueTheme.accent
+        case .blue: CueKind.video.color
+        case .green: CueKind.audio.color
+        case .purple: CueKind.stage.color
+        case .gray: CueKind.note.color
+        case .teal: CueTheme.trace
+        case .red: .red
+        case .pink: .pink
+        case .orange: .orange
+        }
+    }
 }

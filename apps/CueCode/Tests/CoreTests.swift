@@ -107,10 +107,19 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue(csv.hasSuffix("\r\n"))
     }
 
+    func testFourAssignableRoutesAndPreservationOfOriginalSavedMix() throws {
+        let routing = try JSONDecoder().decode(AudioRouting.self, from: Data(#"{"channels":["audioMono","ltc"]}"#.utf8))
+        XCTAssertEqual(OutputSignal.assignable, [.audioLeft, .audioRight, .ltc, .mute])
+        XCTAssertEqual(routing.channels, [.audioMono, .ltc])
+        XCTAssertEqual(try JSONDecoder().decode(AudioRouting.self, from: JSONEncoder().encode(routing)), routing)
+        XCTAssertEqual(AudioRouting.tcLeft.channels, [.ltc, .audioRight])
+        XCTAssertEqual(AudioRouting.tcRight.channels, [.audioLeft, .ltc])
+    }
+
     func testUSBOutputExpansionKeepsSavedPatchThroughDisconnectAndReconnect() {
         var routing = AudioRouting.tcRight
         routing.includeConnectedOutputs(6)
-        XCTAssertEqual(routing.channels, [.audioMono, .ltc, .mute, .mute, .mute, .mute])
+        XCTAssertEqual(routing.channels, [.audioLeft, .ltc, .mute, .mute, .mute, .mute])
         routing.channels = [.mute, .audioLeft, .audioRight, .mute, .ltc, .mute]
         let saved = routing
         for count in [0, 2, 6] {

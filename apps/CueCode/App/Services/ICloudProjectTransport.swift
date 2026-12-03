@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Darwin
 
 enum HandoffTransportError: LocalizedError {
     case unavailable, accountChanged, discoveryPending, downloadPending(String)
@@ -20,6 +21,19 @@ enum HandoffTransportError: LocalizedError {
     }
 }
 
+struct HandoffCatalogEntry: Equatable, Sendable {
+    let projectID: UUID
+    let name: String?
+    let modifiedAt: Date
+    let version: String
+}
+
+struct HandoffHeadSnapshot: Sendable {
+    let version: String
+    /// nil when the caller already has the verified versions of all these heads.
+    let revisions: [Data]?
+}
+
 /// Transfers mergeable per-device project heads and immutable, content-addressed media. The local project
 /// remains authoritative until the caller has validated, hydrated and committed a revision.
 actor ICloudProjectTransport {
@@ -27,16 +41,38 @@ actor ICloudProjectTransport {
     private let manager = FileManager.default
     private let containerID = "iCloud.com.wadelightingtools.CueCode"
     private static let replicaWriteLock = NSLock()
-    private let defaults: UserDefaults
+    // UserDefaults supports concurrent access by the metadata and transfer actors.
+    private final class Preferences: @unchecked Sendable {
+        let storage: UserDefaults
+        init(_ storage: UserDefaults) { self.storage = storage }
+    }
+    private nonisolated let preferences: Preferences
+    private var defaults: UserDefaults { preferences.storage }
+    private nonisolated let fingerprintDirectory: URL
+    private nonisolated let transferDirectory: URL
+    private static let accountLock = NSLock()
+    private var identityCache: (token: NSObjectProtocol, id: String)?
+    private var diskFingerprintCount = 0
+    var mediaHashPasses: Int { diskFingerprintCount }
     private var lastAccount: String?
-    private var cachedRevisions: [URL: (stamp: FileStamp, data: Data)] = [:]
+    private var cachedRevisions: [URL: (version: String, data: Data)] = [:]
     private var cachedDigests: [URL: (stamp: FileStamp, digest: String)] = [:]
     private var cachedReferences: [URL: (stamp: FileStamp, reference: MediaReference)] = [:]
+    private var publishedTitles: [URL: String] = [:]
+    private var nativeRoot: URL?
     private let installationID: UUID
 
-    init(localReplica: URL? = nil, defaults: UserDefaults = .standard) {
+    init(localReplica: URL? = nil, defaults: UserDefaults = .standard, localStateDirectory: URL? = nil) {
         replica = localReplica
-        self.defaults = defaults
+        preferences = Preferences(defaults)
+        let cache = localReplica == nil ? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("CueCode", isDirectory: true)
+            : FileManager.default.temporaryDirectory.appendingPathComponent("CueCodeReplicaFingerprints/" +
+                Self.hash(Data(localReplica!.standardizedFileURL.path.utf8)), isDirectory: true)
+        fingerprintDirectory = (localStateDirectory ?? cache).appendingPathComponent("MediaFingerprints", isDirectory: true)
+        let support = localReplica == nil ? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("CueCode", isDirectory: true) : cache
+        transferDirectory = (localStateDirectory ?? support).appendingPathComponent("PendingHandoffMedia", isDirectory: true)
         if localReplica != nil { installationID = UUID() }
         else if let saved = defaults.string(forKey: "CueCodeHandoffInstallationID"), let id = UUID(uuidString: saved) {
             installationID = id
@@ -46,10 +82,35 @@ actor ICloudProjectTransport {
         }
     }
 
-    private struct FileStamp: Equatable {
+    nonisolated func transferWorker() -> ICloudProjectTransport {
+        ICloudProjectTransport(copying: self)
+    }
+
+    private init(copying other: ICloudProjectTransport) {
+        replica = other.replica
+        preferences = other.preferences
+        fingerprintDirectory = other.fingerprintDirectory
+        transferDirectory = other.transferDirectory
+        installationID = other.installationID
+    }
+
+    private struct FileStamp: Equatable, Codable {
         let size: Int
-        let modified: Date
+        let modifiedSeconds: Int
+        let modifiedNanos: Int
+        let changedSeconds: Int
+        let changedNanos: Int
+        let device: Int32
         let identifier: UInt64
+
+        var version: String {
+            "\(device):\(identifier):\(size):\(modifiedSeconds):\(modifiedNanos):\(changedSeconds):\(changedNanos)"
+        }
+    }
+
+    private struct Fingerprint: Codable {
+        let stamp: FileStamp
+        let digest: String
     }
 
     private struct MediaReference: Codable, Equatable {
@@ -72,14 +133,18 @@ actor ICloudProjectTransport {
     func accountIdentifier() throws -> String {
         if let replica { return "replica-" + Self.hash(Data(replica.standardizedFileURL.path.utf8)) }
         guard let token = manager.ubiquityIdentityToken else { throw HandoffTransportError.unavailable }
-        let key = "CueCodeHandoffUbiquityIdentity"
-        if let stored = defaults.dictionary(forKey: key),
-           let data = stored["token"] as? Data, let id = stored["id"] as? String,
-           let previous = try? Self.unarchiveToken(data),
-           token.isEqual(previous) { return id }
-        let data = try NSKeyedArchiver.archivedData(withRootObject: token, requiringSecureCoding: false)
-        let id = UUID().uuidString
-        defaults.set(["token": data, "id": id], forKey: key)
+        if let cached = identityCache, token.isEqual(cached.token) { return cached.id }
+        let id: String = try Self.accountLock.withLock {
+            let key = "CueCodeHandoffUbiquityIdentity"
+            if let stored = defaults.dictionary(forKey: key),
+               let data = stored["token"] as? Data, let id = stored["id"] as? String,
+               let previous = try? Self.unarchiveToken(data), token.isEqual(previous) { return id }
+            let data = try NSKeyedArchiver.archivedData(withRootObject: token, requiringSecureCoding: false)
+            let id = UUID().uuidString
+            defaults.set(["token": data, "id": id], forKey: key)
+            return id
+        }
+        identityCache = (token, id)
         return id
     }
 
@@ -98,13 +163,16 @@ actor ICloudProjectTransport {
             cachedRevisions.removeAll()
             cachedDigests.removeAll()
             cachedReferences.removeAll()
+            publishedTitles.removeAll()
             lastAccount = account
         }
         if let replica { return Location(root: replica, account: account) }
         guard let container = manager.url(forUbiquityContainerIdentifier: containerID) else {
             throw HandoffTransportError.unavailable
         }
-        return Location(root: container.appendingPathComponent("Documents/CueCode", isDirectory: true), account: account)
+        let root = container.appendingPathComponent("Documents/CueCode", isDirectory: true)
+        nativeRoot = root
+        return Location(root: root, account: account)
     }
 
     private func checkAccount(_ expected: String) throws {
@@ -135,58 +203,128 @@ actor ICloudProjectTransport {
         }
     }
 
-    private func remoteRevisions(_ location: Location) async throws -> [URL] {
-        if replica != nil { return [] }
-        let result = try await HandoffMetadataIndex.shared.revisions(in: location.root, account: location.account)
-        try checkAccount(location.account)
-        return result
+    func changes(expectedAccountID: String? = nil) async throws -> AsyncStream<Set<UUID>> {
+        let target = try location(expectedAccountID)
+        return try await HandoffMetadataIndex.shared.changes(in: target.root, account: target.account, native: replica == nil)
     }
 
     func projectIDs(expectedAccountID: String? = nil) async throws -> [UUID] {
+        try await catalog(expectedAccountID: expectedAccountID).map(\.projectID)
+    }
+
+    /// Discover projects and their names from provider metadata; leave unrelated project
+    /// manifests, attachment indices and media entirely untouched.
+    func catalog(expectedAccountID: String? = nil) async throws -> [HandoffCatalogEntry] {
         let target = try location(expectedAccountID)
-        let remote = try await remoteRevisions(target)
-        var ids = Set(remote.compactMap { UUID(uuidString: $0.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent) })
-        for folder in try diskEntries(target.root.appendingPathComponent("Projects")) {
-            if let id = UUID(uuidString: folder.lastPathComponent), try !diskRevisions(in: folder).isEmpty {
-                ids.insert(id)
+        let records: [HandoffMetadataRecord]
+        if replica == nil {
+            records = try await HandoffMetadataIndex.shared.snapshot(in: target.root, account: target.account,
+                                                                     waitForInitial: true).records
+        } else {
+            let projects = target.root.appendingPathComponent("Projects")
+            var local: [HandoffMetadataRecord] = []
+            for folder in try diskEntries(projects) where UUID(uuidString: folder.lastPathComponent) != nil {
+                var files = try diskRevisions(in: folder)
+                for writer in try diskEntries(folder.appendingPathComponent("Catalog")) {
+                    files += try diskEntries(writer)
+                }
+                for file in files {
+                    let attributes = try file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+                    if let entry = HandoffMetadataRecord.parse(url: file, projects: projects,
+                        modified: attributes.contentModificationDate ?? .distantPast, size: Int64(attributes.fileSize ?? 0)) {
+                        local.append(entry)
+                    }
+                }
             }
+            records = local
         }
-        return ids.sorted { $0.uuidString < $1.uuidString }
+        try checkAccount(target.account)
+        return Dictionary(grouping: records, by: \.projectID).compactMap { id, items in
+            let heads = items.filter { $0.title == nil }.sorted { a, b in
+                a.modifiedAt == b.modifiedAt ? a.writerID.uuidString > b.writerID.uuidString : a.modifiedAt > b.modifiedAt
+            }
+            guard let latest = heads.first else { return nil }
+            let markers = items.filter { $0.title != nil }.sorted { $0.modifiedAt > $1.modifiedAt }
+            let name = markers.first(where: { $0.writerID == latest.writerID })?.title ?? markers.first?.title
+            let versions = items.map { $0.url.lastPathComponent + $0.version }.sorted().joined(separator: "|")
+            return HandoffCatalogEntry(projectID: id, name: name, modifiedAt: latest.modifiedAt, version: Self.hash(Data(versions.utf8)))
+        }.sorted { $0.projectID.uuidString < $1.projectID.uuidString }
     }
 
     func readRevisions(projectID: UUID, expectedAccountID: String? = nil) async throws -> [Data] {
+        try await readLatest(projectID: projectID, expectedAccountID: expectedAccountID).revisions ?? []
+    }
+
+    /// Select by known project ID immediately, including on a cold launch. There is no
+    /// dependency on unrelated downloads or on the global query finishing its first gather.
+    func readLatest(projectID: UUID, since previousVersion: String? = nil,
+                    expectedAccountID: String? = nil) async throws -> HandoffHeadSnapshot {
         let target = try location(expectedAccountID)
         let folder = projectFolder(projectID, at: target.root)
-        let remote = try await remoteRevisions(target)
-        let paths = Set(try diskRevisions(in: folder) + remote.filter {
-            $0.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent == projectID.uuidString
-        })
-        var result: [Data] = []
-        for path in paths.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+        let state: HandoffMetadataIndex.Snapshot
+        if replica == nil {
+            state = try await HandoffMetadataIndex.shared.snapshot(in: target.root, account: target.account,
+                                                                   waitForInitial: false, projectID: projectID)
+        } else {
+            state = HandoffMetadataIndex.Snapshot(records: [], gathered: true)
+        }
+        try checkAccount(target.account)
+        var cloud: [UUID: HandoffMetadataRecord] = [:]
+        for item in state.records where item.title == nil { cloud[item.writerID] = item }
+        let disk = try diskRevisions(in: folder)
+        let writers = Set(disk.compactMap(revisionID(for:))).union(cloud.keys)
+        if writers.isEmpty, !state.gathered { throw HandoffTransportError.discoveryPending }
+        var heads: [(url: URL, version: String, conflicts: [NSFileVersion])] = []
+        var tokens: [String] = []
+        for writer in writers.sorted(by: { $0.uuidString < $1.uuidString }) {
             try Task.checkCancellation()
+            let path = folder.appendingPathComponent("Revisions").appendingPathComponent(writer.uuidString + ".cuecoderevision")
+            if replica == nil, previousVersion == nil, manager.isUbiquitousItem(at: path) {
+                // Apple also uses this request to synchronize an already-local item
+                // with the server. A fresh open requests only this project's small heads.
+                try? manager.startDownloadingUbiquitousItem(at: path)
+            }
             try requireDownloaded(path)
             let stamp = try fileStamp(path)
-            if let cached = cachedRevisions[path], cached.stamp == stamp {
+            let version = stamp.version + "|" + (cloud[writer]?.version ?? "")
+            let conflicts = replica == nil ? NSFileVersion.unresolvedConflictVersionsOfItem(at: path) ?? [] : []
+            let versions = conflicts.map { $0.url.path + String(($0.modificationDate ?? .distantPast).timeIntervalSince1970.bitPattern) }
+            tokens.append(writer.uuidString + version + versions.sorted().joined(separator: ","))
+            heads.append((path, version, conflicts))
+        }
+        let token = Self.hash(Data(tokens.joined(separator: "|").utf8))
+        guard token != previousVersion else { return HandoffHeadSnapshot(version: token, revisions: nil) }
+        var result: [Data] = []
+        for head in heads {
+            try Task.checkCancellation()
+            if let cached = cachedRevisions[head.url], cached.version == head.version {
                 result.append(cached.data)
             } else {
-                let bytes = try readCloud(path) { try self.encodedManifest(at: $0, projectID: projectID) }
-                cachedRevisions[path] = (stamp, bytes)
+                let bytes = try readCloud(head.url) { try self.encodedManifest(at: $0, projectID: projectID) }
+                cachedRevisions[head.url] = (head.version, bytes)
                 result.append(bytes)
             }
-            // Offline writers sharing a restored installation ID may still produce a provider conflict.
-            if replica == nil {
-                for version in NSFileVersion.unresolvedConflictVersionsOfItem(at: path) ?? [] {
-                    let bytes = try encodedManifest(at: version.url, projectID: projectID)
-                    if !result.contains(bytes) { result.append(bytes) }
-                }
+            for conflict in head.conflicts {
+                let bytes = try encodedManifest(at: conflict.url, projectID: projectID)
+                if !result.contains(bytes) { result.append(bytes) }
             }
         }
         try checkAccount(target.account)
-        return result
+        return HandoffHeadSnapshot(version: token, revisions: result)
     }
 
     func publish(revision: Data, id: UUID, projectID: UUID, media: [String],
                  localMediaDirectory: URL, deviceID: UUID? = nil, expectedAccountID: String? = nil) throws {
+        try publishMetadata(revision: revision, id: id, projectID: projectID, media: media,
+                            localMediaDirectory: localMediaDirectory, deviceID: deviceID, expectedAccountID: expectedAccountID)
+        try resumePendingUploads(projectID: projectID, localMediaDirectory: localMediaDirectory,
+                                 expectedAccountID: expectedAccountID)
+    }
+
+    /// Bind media names to verified bytes and durably queue new uploads before publishing
+    /// the head. A reader can open its cues while the originating device transfers media.
+    func publishMetadata(revision: Data, id: UUID, projectID: UUID, media: [String],
+                         localMediaDirectory: URL, deviceID: UUID? = nil, expectedAccountID: String? = nil) throws {
         let target = try location(expectedAccountID)
         let folder = projectFolder(projectID, at: target.root)
         let proposed = try JSONDecoder().decode(ProjectHandoff.self, from: revision)
@@ -197,24 +335,27 @@ actor ICloudProjectTransport {
             try validate(filename)
             let source = localMediaDirectory.appendingPathComponent(filename)
             if !manager.fileExists(atPath: source.path) {
-                // A merged tombstone or concurrent alternative may reference media only a peer owns.
-                let ref = try readReference(filename, in: folder)
-                guard existsInCloud(blobURL(ref, in: folder)) else { throw HandoffTransportError.mediaMissing(filename) }
+                // The originating peer owns delivery of an already bound, possibly pending
+                // attachment. Its arrival is independent of subsequent cue edits on this device.
+                _ = try readReference(filename, in: folder)
                 continue
             }
             let reference = try mediaReference(for: source, filename: filename)
             let blob = blobURL(reference, in: folder)
-            try coordinatedWrite(blob) { destination in
-                if self.existsInCloud(destination) { return }
-                try self.stageCopy(source, to: destination, reference: reference, account: target.account)
+            if existsInCloud(referenceURL(filename, in: folder)) {
+                guard try readReference(filename, in: folder) == reference else { throw HandoffTransportError.mediaConflict(filename) }
+            } else {
+                try installReference(reference, in: folder, account: target.account)
             }
-            try installReference(reference, in: folder, account: target.account)
+            if !existsInCloud(blob) { try queue(reference, projectID: projectID, account: target.account) }
         }
 
         try checkAccount(target.account)
-        let path = folder.appendingPathComponent("Revisions")
-            .appendingPathComponent((deviceID ?? installationID).uuidString + ".cuecoderevision")
+        let writer = deviceID ?? installationID
+        let path = folder.appendingPathComponent("Revisions").appendingPathComponent(writer.uuidString + ".cuecoderevision")
         let requestDigest = Self.hash(try Self.encode(proposed))
+        var savedName: String?
+        var headChanged = false
         try coordinatedWrite(path) { destination in
             var merged = proposed
             var conflicts: [NSFileVersion] = []
@@ -234,13 +375,116 @@ actor ICloudProjectTransport {
                     }
                 }
             }
+            savedName = try merged.project.name
             if merged == previous?.manifest, conflicts.isEmpty { return }
             try self.checkAccount(target.account)
             try Self.encode(Head(revisionID: id, requestDigest: requestDigest, manifest: merged))
                 .write(to: destination, options: .atomic)
+            headChanged = true
             for version in conflicts { version.isResolved = true }
         }
-        cachedRevisions.removeValue(forKey: path)
+        if headChanged { cachedRevisions.removeValue(forKey: path) }
+        let titleChanged = try savedName.map { try installTitle($0, writer: writer, in: folder, account: target.account) } ?? false
+        if headChanged || titleChanged {
+            Task { @MainActor in
+                HandoffMetadataIndex.shared.localWrite(root: target.root, account: target.account, projectID: projectID)
+            }
+        }
+    }
+
+    private func pendingDirectory(projectID: UUID, account: String) -> URL {
+        transferDirectory.appendingPathComponent(Self.hash(Data(account.utf8)), isDirectory: true)
+            .appendingPathComponent(projectID.uuidString, isDirectory: true)
+    }
+
+    private func queue(_ ref: MediaReference, projectID: UUID, account: String) throws {
+        let dir = pendingDirectory(projectID: projectID, account: account)
+        try manager.createDirectory(at: dir, withIntermediateDirectories: true)
+        let path = dir.appendingPathComponent(Self.hash(Data(ref.filename.utf8)) + ".json")
+        if manager.fileExists(atPath: path.path) {
+            guard try JSONDecoder().decode(MediaReference.self, from: Data(contentsOf: path)) == ref else {
+                throw HandoffTransportError.mediaConflict(ref.filename)
+            }
+        } else {
+            try Self.encode(ref).write(to: path, options: .atomic)
+        }
+    }
+
+    func hasPendingUploads(projectID: UUID, expectedAccountID: String? = nil) throws -> Bool {
+        let target = try location(expectedAccountID)
+        return try diskEntries(pendingDirectory(projectID: projectID, account: target.account)).contains { $0.pathExtension == "json" }
+    }
+
+    /// Also run when the local and remote heads already match: installing media is
+    /// a separately durable operation. Never delete or relocate the user's local original.
+    func resumePendingUploads(projectID: UUID, localMediaDirectory: URL, prioritizing filenames: [String] = [],
+                              expectedAccountID: String? = nil) throws {
+        let target = try location(expectedAccountID)
+        let folder = projectFolder(projectID, at: target.root)
+        var firstError: Error?
+        let preferred = Set(filenames.map { Self.hash(Data($0.utf8)) + ".json" })
+        let jobs = try diskEntries(pendingDirectory(projectID: projectID, account: target.account))
+            .filter { $0.pathExtension == "json" }.sorted { a, b in
+                let first = preferred.contains(a.lastPathComponent), second = preferred.contains(b.lastPathComponent)
+                return first != second ? first : a.lastPathComponent < b.lastPathComponent
+            }
+        for job in jobs {
+            try checkAccount(target.account)
+            do {
+                guard manager.fileExists(atPath: job.path) else { continue }
+                let ref = try JSONDecoder().decode(MediaReference.self, from: Data(contentsOf: job))
+                try validate(ref.filename)
+                guard try readReference(ref.filename, in: folder) == ref else { throw HandoffTransportError.mediaConflict(ref.filename) }
+                let blob = blobURL(ref, in: folder)
+                if !existsInCloud(blob) {
+                    let source = localMediaDirectory.appendingPathComponent(ref.filename)
+                    guard try mediaReference(for: source, filename: ref.filename) == ref else {
+                        throw HandoffTransportError.mediaConflict(ref.filename)
+                    }
+                    try coordinatedWrite(blob) { destination in
+                        guard !self.existsInCloud(destination) else { return }
+                        try self.stageCopy(source, to: destination, reference: ref, account: target.account)
+                    }
+                    Task { @MainActor in
+                        HandoffMetadataIndex.shared.localWrite(root: target.root, account: target.account, projectID: projectID)
+                    }
+                }
+                try checkAccount(target.account)
+                do { try manager.removeItem(at: job) }
+                catch where !manager.fileExists(atPath: job.path) { /* Another worker acknowledged the same blob. */ }
+            } catch is CancellationError { throw CancellationError() }
+            catch HandoffTransportError.accountChanged { throw HandoffTransportError.accountChanged }
+            catch { if firstError == nil { firstError = error } }
+        }
+        if let firstError { throw firstError }
+    }
+
+    /// The optional display name lives in a zero-byte, filename-encoded metadata
+    /// marker. A new device can list titles without pulling manifests or media.
+    private func installTitle(_ title: String, writer: UUID, in folder: URL, account: String) throws -> Bool {
+        let directory = folder.appendingPathComponent("Catalog").appendingPathComponent(writer.uuidString, isDirectory: true)
+        let marker = directory.appendingPathComponent(HandoffMetadataRecord.titleFile(for: title))
+        if publishedTitles[directory] == marker.lastPathComponent, existsInCloud(marker) { return false }
+        var changed = false
+        if !existsInCloud(marker) {
+            try coordinatedWrite(marker) { path in
+                guard !self.existsInCloud(path) else { return }
+                try self.checkAccount(account)
+                try Data().write(to: path, options: .atomic)
+                changed = true
+            }
+        }
+        // Only replace this writer's decorative markers, after the current marker exists.
+        for entry in try diskEntries(directory) where entry.lastPathComponent != marker.lastPathComponent
+            && entry.lastPathComponent.hasPrefix("title-") && entry.pathExtension == HandoffMetadataRecord.titleExtension {
+            try checkAccount(account)
+            try coordinatedWrite(entry, options: .forDeleting) { path in
+                if self.manager.fileExists(atPath: path.path) { try self.manager.removeItem(at: path) }
+            }
+            changed = true
+        }
+        publishedTitles[directory] = marker.lastPathComponent
+        return changed
     }
 
     private static func encode<T: Encodable>(_ value: T) throws -> Data {
@@ -277,7 +521,12 @@ actor ICloudProjectTransport {
                 }
                 continue
             }
-            try readCloud(blobURL(ref, in: folder)) { source in
+            let blob = blobURL(ref, in: folder)
+            guard existsInCloud(blob) else {
+                if replica == nil { watchDownload(blob) }
+                throw HandoffTransportError.downloadPending(filename)
+            }
+            try readCloud(blob) { source in
                 try self.stageCopy(source, to: destination, reference: ref, account: target.account)
             }
         }
@@ -288,15 +537,17 @@ actor ICloudProjectTransport {
     /// every published attachment as well as the project heads before reporting sync.
     func uploadsPending(projectID: UUID, media: [String], expectedAccountID: String? = nil) throws -> Bool {
         let target = try location(expectedAccountID)
-        if replica != nil { return false }
+        if try hasPendingUploads(projectID: projectID, expectedAccountID: target.account) { return true }
         let folder = projectFolder(projectID, at: target.root)
         var paths = Set(try diskRevisions(in: folder))
         for filename in Set(media) {
             try validate(filename)
             let reference = try readReference(filename, in: folder)
+            if !existsInCloud(blobURL(reference, in: folder)) { return true }
             paths.insert(referenceURL(filename, in: folder))
             paths.insert(blobURL(reference, in: folder))
         }
+        if replica != nil { return false }
         for path in paths {
             try Task.checkCancellation()
             // Apple performs its own coordinated read for these status properties.
@@ -363,12 +614,14 @@ actor ICloudProjectTransport {
     }
 
     private func fileStamp(_ url: URL) throws -> FileStamp {
-        let attributes = try manager.attributesOfItem(atPath: url.path)
-        guard attributes[.type] as? FileAttributeType == .typeRegular,
-              let size = (attributes[.size] as? NSNumber)?.intValue, let modified = attributes[.modificationDate] as? Date else {
+        var value = stat()
+        let status = url.withUnsafeFileSystemRepresentation { path in path.map { lstat($0, &value) } ?? -1 }
+        guard status == 0, value.st_mode & S_IFMT == S_IFREG, value.st_size >= 0 else {
             throw HandoffTransportError.mediaMissing(url.lastPathComponent)
         }
-        return FileStamp(size: size, modified: modified, identifier: (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0)
+        return FileStamp(size: Int(value.st_size), modifiedSeconds: value.st_mtimespec.tv_sec,
+            modifiedNanos: value.st_mtimespec.tv_nsec, changedSeconds: value.st_ctimespec.tv_sec,
+            changedNanos: value.st_ctimespec.tv_nsec, device: value.st_dev, identifier: value.st_ino)
     }
 
     private static func hash(_ data: Data) -> String { hex(SHA256.hash(data: data)) }
@@ -379,9 +632,31 @@ actor ICloudProjectTransport {
         if let cached = cachedDigests[source], cached.stamp == stamp {
             return MediaReference(filename: filename, sha256: cached.digest, size: stamp.size)
         }
-        let digest = try stream(source, into: nil).digest
-        cachedDigests[source] = (stamp, digest)
+        let cacheFile = fingerprintURL(source)
+        if let data = try? Data(contentsOf: cacheFile), let saved = try? JSONDecoder().decode(Fingerprint.self, from: data),
+           saved.stamp == stamp, saved.digest.count == 64, saved.digest.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) {
+            cachedDigests[source] = (stamp, saved.digest)
+            return MediaReference(filename: filename, sha256: saved.digest, size: stamp.size)
+        }
+        let measured = try stream(source, into: nil)
+        diskFingerprintCount += 1
+        guard measured.count == stamp.size, try fileStamp(source) == stamp else { throw HandoffTransportError.corruptAttachment }
+        let digest = measured.digest
+        remember(digest, for: source, stamp: stamp)
         return MediaReference(filename: filename, sha256: digest, size: stamp.size)
+    }
+
+    private func fingerprintURL(_ file: URL) -> URL {
+        fingerprintDirectory.appendingPathComponent(Self.hash(Data(file.standardizedFileURL.path.utf8)) + ".json")
+    }
+
+    private func remember(_ digest: String, for file: URL, stamp: FileStamp) {
+        cachedDigests[file] = (stamp, digest)
+        // A cache miss always falls back to a full digest. Caches may be evicted at any time.
+        if let record = try? JSONEncoder().encode(Fingerprint(stamp: stamp, digest: digest)) {
+            try? manager.createDirectory(at: fingerprintDirectory, withIntermediateDirectories: true)
+            try? record.write(to: fingerprintURL(file), options: .atomic)
+        }
     }
 
     private func stream(_ source: URL, into output: FileHandle?) throws -> (digest: String, count: Int) {
@@ -420,7 +695,16 @@ actor ICloudProjectTransport {
             throw HandoffTransportError.corruptAttachment
         }
         try checkAccount(account)
-        try manager.moveItem(at: temporary, to: destination)
+        do {
+            try manager.moveItem(at: temporary, to: destination)
+        } catch {
+            // A foreground open and background hydration may finish the same original together.
+            guard manager.fileExists(atPath: destination.path) else { throw error }
+            guard try mediaReference(for: destination, filename: reference.filename) == reference else {
+                throw HandoffTransportError.mediaConflict(reference.filename)
+            }
+        }
+        if let stamp = try? fileStamp(destination) { remember(measured.digest, for: destination, stamp: stamp) }
     }
 
     private func existsInCloud(_ url: URL) -> Bool {
@@ -437,11 +721,23 @@ actor ICloudProjectTransport {
         if let error = values?.ubiquitousItemDownloadingError { throw error }
         if let status = values?.ubiquitousItemDownloadingStatus, status != .current {
             try manager.startDownloadingUbiquitousItem(at: url)
+            watchDownload(url)
             throw HandoffTransportError.downloadPending(url.lastPathComponent)
         }
         if !manager.fileExists(atPath: url.path) {
             try? manager.startDownloadingUbiquitousItem(at: url)
+            watchDownload(url)
             throw HandoffTransportError.downloadPending(url.lastPathComponent)
+        }
+    }
+
+    private func watchDownload(_ url: URL) {
+        guard let root = nativeRoot, let account = lastAccount else { return }
+        let components = url.standardizedFileURL.pathComponents
+        guard let index = components.lastIndex(of: "Projects"), components.indices.contains(index + 1),
+              let projectID = UUID(uuidString: components[index + 1]) else { return }
+        Task { @MainActor in
+            HandoffMetadataIndex.shared.watchDownload(url: url, projectID: projectID, root: root, account: account)
         }
     }
 
@@ -458,12 +754,12 @@ actor ICloudProjectTransport {
         return try result.get()
     }
 
-    private func coordinatedWrite(_ url: URL, _ body: (URL) throws -> Void) throws {
+    private func coordinatedWrite(_ url: URL, options: NSFileCoordinator.WritingOptions = [], _ body: (URL) throws -> Void) throws {
         try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         if replica != nil { return try Self.replicaWriteLock.withLock { try body(url) } }
         var result: Result<Void, Error>?
         var coordinationError: NSError?
-        NSFileCoordinator().coordinate(writingItemAt: url, options: [], error: &coordinationError) { path in
+        NSFileCoordinator().coordinate(writingItemAt: url, options: options, error: &coordinationError) { path in
             result = Result { try body(path) }
         }
         if let coordinationError { throw coordinationError }

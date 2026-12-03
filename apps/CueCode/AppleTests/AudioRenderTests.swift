@@ -203,6 +203,7 @@ final class AudioRenderTests: XCTestCase {
         let url = try source(rate: 48_000) { channel, _ in channel == 0 ? 0.25 : 0.75 }
         let projectDirectory = directory.appendingPathComponent("TestProject")
         let store = AppStore(projectDirectory: projectDirectory)
+        try store.createProject(named: "Import fixture")
         await store.importMedia(url: url)
         XCTAssertNil(store.errorMessage)
         var track = try XCTUnwrap(store.selectedTrack)
@@ -240,6 +241,8 @@ final class AudioRenderTests: XCTestCase {
     @MainActor
     func testCreateMarkRetagAndDeleteCustomCueThroughStore() throws {
         let projectFolder = directory.appendingPathComponent("TagProject")
+        try FileManager.default.createDirectory(at: projectFolder, withIntermediateDirectories: true)
+        try JSONEncoder().encode(ShowProject.demo()).write(to: projectFolder.appendingPathComponent("project.json"))
         let store = AppStore(projectDirectory: projectFolder)
         let tag = try XCTUnwrap(store.addCustomTag(named: "Followspots"))
         let other = try XCTUnwrap(store.addCustomTag(named: "Lasers"))
@@ -267,6 +270,7 @@ final class AudioRenderTests: XCTestCase {
     func testImportPlayAndSeekReferenceVideoWithSilentAudio() async throws {
         let movie = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "Reference", withExtension: "mp4"))
         let store = AppStore(projectDirectory: directory.appendingPathComponent("VideoProject"))
+        try store.createProject(named: "Import fixture")
         await store.importMedia(url: movie)
         XCTAssertNil(store.errorMessage)
         let track = try XCTUnwrap(store.selectedTrack)

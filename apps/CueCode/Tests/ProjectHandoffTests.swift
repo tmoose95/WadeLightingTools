@@ -92,7 +92,7 @@ final class ProjectHandoffTests: XCTestCase {
         XCTAssertEqual(try joined.merging(deleting).project.tracks, [])
     }
 
-    func testIndependentlyCreatedSameNamedTagsUnifyWithoutLosingCueAssignments() throws {
+    func testIndependentlyCreatedSameNamedTagsKeepBothIDsAndCueAssignments() throws {
         let base = fixture()
         let original = try ProjectHandoff(project: base, position: resume(base), deviceID: first)
         var a = original, b = original
@@ -106,9 +106,11 @@ final class ProjectHandoffTests: XCTestCase {
         try b.update(project: bProject, position: resume(base), deviceID: second)
         let merged = try a.merging(b)
         let project = try merged.project
-        XCTAssertEqual(project.customTags.count, 1)
+        XCTAssertEqual(Set(project.customTags.map(\.id)), [leftTag.id, rightTag.id])
+        XCTAssertEqual(Set(project.customTags.map { $0.displayName.lowercased() }), ["media", "media (2)"])
         XCTAssertEqual(project.tracks[0].cues.count, 3)
-        XCTAssertEqual(Set(project.tracks[0].cues.compactMap(\.customTagID)), [project.customTags[0].id])
+        XCTAssertEqual(project.tracks[0].cues.first(where: { $0.id == left.id })?.customTagID, leftTag.id)
+        XCTAssertEqual(project.tracks[0].cues.first(where: { $0.id == right.id })?.customTagID, rightTag.id)
         XCTAssertEqual(try b.merging(a), merged)
     }
 

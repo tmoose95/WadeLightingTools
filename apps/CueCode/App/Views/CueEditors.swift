@@ -228,7 +228,9 @@ struct TrackSettingsSheet: View {
                     return cue
                 }
             }
-            try ShowProject(tracks: [track], customTags: store.project.customTags).validated()
+            var draft = store.project
+            draft.tracks = [track]
+            try draft.validated()
             onSave(track)
             dismiss()
         } catch {

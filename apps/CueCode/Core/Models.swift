@@ -30,22 +30,88 @@ public enum CueKind: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Built-in tags keep their legacy identifiers. A custom tag has a project-wide
-/// identifier so several tracks can reference it without duplicating its name.
+public enum CueTagColor: String, CaseIterable, Codable, Identifiable, Sendable {
+    case amber, blue, green, purple, gray, teal, red, pink, orange
+    public var id: String { rawValue }
+    public var displayName: String { rawValue.capitalized }
+}
+
+public enum CueTagIcon: String, CaseIterable, Codable, Identifiable, Sendable {
+    case light = "lightbulb.fill"
+    case video = "play.rectangle.fill"
+    case audio = "waveform"
+    case stage = "person.fill"
+    case note = "note.text"
+    case tag = "tag.fill"
+    case flag = "flag.fill"
+    case star = "star.fill"
+    case camera = "camera.fill"
+    case music = "music.note"
+    case mic = "mic.fill"
+    case bolt = "bolt.fill"
+    case clock = "clock.fill"
+    case headphones = "headphones"
+    case sparkle = "sparkles"
+
+    public var id: String { rawValue }
+    public var displayName: String {
+        switch self {
+        case .light: return "Light bulb"
+        case .video: return "Video screen"
+        case .audio: return "Waveform"
+        case .stage: return "Person"
+        case .note: return "Note"
+        case .tag: return "Tag"
+        case .flag: return "Flag"
+        case .star: return "Star"
+        case .camera: return "Camera"
+        case .music: return "Music note"
+        case .mic: return "Microphone"
+        case .bolt: return "Lightning bolt"
+        case .clock: return "Clock"
+        case .headphones: return "Headphones"
+        case .sparkle: return "Sparkles"
+        }
+    }
+}
+
+/// Cues keep the original department identifier or custom UUID through every
+/// appearance change. Older saved tags contain just an ID and display name.
 public struct CueTag: Identifiable, Codable, Hashable, Sendable {
     public let id: String
     public let displayName: String
+    private let iconOverride: CueTagIcon?
+    private let colorOverride: CueTagColor?
     public var builtIn: CueKind? { CueKind(rawValue: id) }
-    public var symbolName: String { builtIn?.symbolName ?? "tag.fill" }
+    public var icon: CueTagIcon { iconOverride ?? Self.defaultIcon(builtIn) }
+    public var paletteColor: CueTagColor { colorOverride ?? Self.defaultColor(builtIn) }
+    public var symbolName: String { icon.rawValue }
 
     public init(kind: CueKind) {
-        id = kind.rawValue
-        displayName = kind.displayName
+        self.init(id: kind.rawValue, name: kind.displayName)
     }
 
-    fileprivate init(name: String) {
-        id = UUID().uuidString
+    init(id: String, name: String, icon: CueTagIcon? = nil, color: CueTagColor? = nil) {
+        self.id = id
         displayName = name
+        let kind = CueKind(rawValue: id)
+        iconOverride = icon == Self.defaultIcon(kind) ? nil : icon
+        colorOverride = color == Self.defaultColor(kind) ? nil : color
+    }
+
+    private static func defaultIcon(_ kind: CueKind?) -> CueTagIcon {
+        kind.flatMap { CueTagIcon(rawValue: $0.symbolName) } ?? .tag
+    }
+
+    private static func defaultColor(_ kind: CueKind?) -> CueTagColor {
+        switch kind {
+        case .lighting: return .amber
+        case .video: return .blue
+        case .audio: return .green
+        case .stage: return .purple
+        case .note: return .gray
+        case nil: return .teal
+        }
     }
 }
 
@@ -167,7 +233,7 @@ public enum ProjectValidationError: Error, LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .unsupportedSchema(let version):
-            return "Project format version \(version) is not supported by this version of CueCode."
+            return "Project format version \(version) is not supported by this version of CodeCues."
         case .duplicateIdentifier:
             return "The project contains duplicate identifiers."
         case .invalidDuration(let track):
@@ -194,21 +260,27 @@ public struct ShowProject: Identifiable, Codable, Equatable, Sendable {
     public var name: String
     public var tracks: [ShowTrack]
     public private(set) var customTags: [CueTag]
-    public var availableTags: [CueTag] { CueKind.allCases.map(CueTag.init(kind:)) + customTags }
+    public private(set) var builtInTagOverrides: [CueTag]
+    public var availableTags: [CueTag] {
+        CueKind.allCases.map { kind in
+            builtInTagOverrides.first(where: { $0.id == kind.rawValue }) ?? CueTag(kind: kind)
+        } + customTags
+    }
 
     public init(
         schemaVersion: Int = 2, id: UUID = UUID(), name: String = "Untitled project",
-        tracks: [ShowTrack] = [], customTags: [CueTag] = []
+        tracks: [ShowTrack] = [], customTags: [CueTag] = [], builtInTagOverrides: [CueTag] = []
     ) {
         self.schemaVersion = schemaVersion
         self.id = id
         self.name = name
         self.tracks = tracks
         self.customTags = customTags
+        self.builtInTagOverrides = Self.sortedOverrides(builtInTagOverrides)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, id, name, tracks, customTags
+        case schemaVersion, id, name, tracks, customTags, builtInTagOverrides
     }
 
     public init(from decoder: Decoder) throws {
@@ -220,11 +292,12 @@ public struct ShowProject: Identifiable, Codable, Equatable, Sendable {
         name = try values.decode(String.self, forKey: .name)
         tracks = try values.decode([ShowTrack].self, forKey: .tracks)
         customTags = version == 1 ? [] : try values.decode([CueTag].self, forKey: .customTags)
+        builtInTagOverrides = version == 1 ? [] : Self.sortedOverrides(try values.decodeIfPresent([CueTag].self, forKey: .builtInTagOverrides) ?? [])
     }
 
     public func tag(for cue: Cue) -> CueTag {
-        if let id = cue.customTagID, let tag = customTags.first(where: { $0.id == id }) { return tag }
-        return CueTag(kind: cue.kind)
+        if let id = cue.customTagID, let custom = customTags.first(where: { $0.id == id }) { return custom }
+        return builtInTagOverrides.first(where: { $0.id == cue.kind.rawValue }) ?? CueTag(kind: cue.kind)
     }
 
     @discardableResult
@@ -234,10 +307,44 @@ public struct ShowProject: Identifiable, Codable, Equatable, Sendable {
         if let existing = availableTags.first(where: { $0.displayName.caseInsensitiveCompare(name) == .orderedSame }) {
             return existing
         }
-        let tag = CueTag(name: name)
+        return try createTag(named: name, icon: .tag, color: .teal)
+    }
+
+    @discardableResult
+    public mutating func createTag(named input: String, icon: CueTagIcon, color: CueTagColor) throws -> CueTag {
+        let name = try uniqueTagName(input, excluding: nil)
+        let tag = CueTag(id: UUID().uuidString, name: name, icon: icon, color: color)
         customTags.append(tag)
         schemaVersion = 2
         return tag
+    }
+
+    @discardableResult
+    public mutating func updateTag(id: String, name input: String, icon: CueTagIcon, color: CueTagColor) throws -> CueTag {
+        guard availableTags.contains(where: { $0.id == id }) else { throw ProjectValidationError.invalidTagReference }
+        let name = try uniqueTagName(input, excluding: id)
+        let edited = CueTag(id: id, name: name, icon: icon, color: color)
+        if let kind = edited.builtIn {
+            builtInTagOverrides.removeAll { $0.id == id }
+            if edited != CueTag(kind: kind) { builtInTagOverrides.append(edited) }
+            builtInTagOverrides = Self.sortedOverrides(builtInTagOverrides)
+        } else if let index = customTags.firstIndex(where: { $0.id == id }) {
+            customTags[index] = edited
+        }
+        schemaVersion = 2
+        return edited
+    }
+
+    private func uniqueTagName(_ input: String, excluding id: String?) throws -> String {
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.isValidTagName(name),
+              !availableTags.contains(where: { $0.id != id && $0.displayName.caseInsensitiveCompare(name) == .orderedSame })
+        else { throw ProjectValidationError.invalidTagName }
+        return name
+    }
+
+    private static func sortedOverrides(_ tags: [CueTag]) -> [CueTag] {
+        tags.sorted { $0.id < $1.id }
     }
 
     private static func isValidTagName(_ name: String) -> Bool {
@@ -248,16 +355,22 @@ public struct ShowProject: Identifiable, Codable, Equatable, Sendable {
     /// Validates persisted/imported content before it can be used for media access or editing.
     @discardableResult
     public func validated() throws -> ShowProject {
-        guard schemaVersion == 2 || (schemaVersion == 1 && customTags.isEmpty) else {
+        guard schemaVersion == 2 || (schemaVersion == 1 && customTags.isEmpty && builtInTagOverrides.isEmpty) else {
             throw ProjectValidationError.unsupportedSchema(schemaVersion)
         }
         var identifiers: Set<UUID> = [id]
         let tagIDs = Set(customTags.map(\.id))
-        var tagNames = CueKind.allCases.map(\.displayName)
+        guard builtInTagOverrides.allSatisfy({ $0.builtIn != nil }),
+              Set(builtInTagOverrides.map(\.id)).count == builtInTagOverrides.count else {
+            throw ProjectValidationError.invalidTagReference
+        }
+        var tagNames = [String]()
         for tag in customTags {
             guard let uuid = UUID(uuidString: tag.id), identifiers.insert(uuid).inserted else {
                 throw ProjectValidationError.duplicateIdentifier
             }
+        }
+        for tag in availableTags {
             let name = tag.displayName
             guard Self.isValidTagName(name),
                   !tagNames.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) else {

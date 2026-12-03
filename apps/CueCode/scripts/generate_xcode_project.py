@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate CueCode's dependency-free Xcode project from the source tree.
+"""Generate CodeCues’ dependency-free Xcode project from the source tree.
 
 Run from any directory with Python 3. This does not build the iOS app or invoke
 signing. App/Core Swift files, the LTC C source, and the asset catalog are found
@@ -73,8 +73,8 @@ def main() -> None:
     }
     if forbidden.intersection(info):
         raise SystemExit("Info.plist contains permissions or behavior outside this app target's scope.")
-    if info.get("CFBundleDisplayName") != "CueCode":
-        raise SystemExit("Unexpected app display name.")
+    if any(info.get(key) != "CodeCues" for key in ("CFBundleDisplayName", "CFBundleName")):
+        raise SystemExit("Expected CodeCues as the app display and bundle name.")
 
     objects: dict[str, dict[str, object]] = {}
 
@@ -158,14 +158,14 @@ def main() -> None:
         "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
         "CODE_SIGN_STYLE": "Automatic",
         "CODE_SIGN_ENTITLEMENTS": "App/CueCode.entitlements",
-        "CURRENT_PROJECT_VERSION": "4",
+        "CURRENT_PROJECT_VERSION": "5",
         "DEVELOPMENT_TEAM": "",
         "ENABLE_PREVIEWS": "YES",
         "GENERATE_INFOPLIST_FILE": "NO",
         "HEADER_SEARCH_PATHS": ["$(inherited)", "$(SRCROOT)/CoreC/include"],
         "INFOPLIST_FILE": "App/Info.plist",
         "LD_RUNPATH_SEARCH_PATHS": ["$(inherited)", "@executable_path/Frameworks"],
-        "MARKETING_VERSION": "0.3.0",
+        "MARKETING_VERSION": "0.4.0",
         "PRODUCT_BUNDLE_IDENTIFIER": "com.wadelightingtools.CueCode",
         "PRODUCT_NAME": "$(TARGET_NAME)",
         "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator",

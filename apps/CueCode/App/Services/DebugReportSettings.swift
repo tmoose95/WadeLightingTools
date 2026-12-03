@@ -15,7 +15,7 @@ private enum DebugFolderError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .accessDenied: return "CueCode needs permission to write to the debug folder. Choose the folder again."
+        case .accessDenied: return "CodeCues needs permission to write to the debug folder. Choose the folder again."
         case .invalidFilename: return "The saved report link is invalid. Choose the debug folder again."
         }
     }
@@ -48,8 +48,7 @@ private actor DebugReportFileAccess {
         let filename: String
         if let existing, pickedFolder == nil {
             let name = existing.filename
-            guard name.hasPrefix("CueCode-Debug-"), name.hasSuffix(".json"),
-                  !name.contains("/"), !name.contains("\\") else { throw DebugFolderError.invalidFilename }
+            guard DebugReport.acceptsLinkedFilename(name) else { throw DebugFolderError.invalidFilename }
             try report.replace(at: folder.appendingPathComponent(name))
             filename = name
         } else {

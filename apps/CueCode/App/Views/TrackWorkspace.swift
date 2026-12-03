@@ -4,9 +4,11 @@ import AVKit
 struct TrackWorkspace: View {
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var playback: PlaybackController
+    @EnvironmentObject private var handoff: ProjectHandoffSync
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var typeSize
     let track: ShowTrack
+    let browseProjects: () -> Void
     let browseTracks: () -> Void
     let importMedia: () -> Void
     let exportCues: () -> Void
@@ -14,10 +16,13 @@ struct TrackWorkspace: View {
     @State private var editingCue: Cue?
     @State private var showsTrackSettings = false
     @State private var showsAudioOutputs = false
-    @State private var filter: CueTag?
+    @State private var filterID: String?
+    private var filter: CueTag? { store.project.availableTags.first { $0.id == filterID } }
     @State private var cueToDelete: Cue?
+    @State private var openSwipeCue: UUID?
     @State private var showsNewTag = false
-    @State private var newTagName = ""
+    @State private var showsTagLibrary = false
+    @State private var editingTag: CueTag?
     @State private var newTagCueID: UUID?
     @State private var waveform: [Float] = []
     @State private var waveformIsLoading = false
@@ -38,7 +43,9 @@ struct TrackWorkspace: View {
     }
 
     private struct WaveformSource: Equatable {
+        let projectID: UUID?
         let filename: String?
+        let awaitingMedia: Bool
         let stripe: StripedChannel
         let isolatesAllMusic: Bool
     }
@@ -73,16 +80,18 @@ struct TrackWorkspace: View {
                 .environmentObject(playback)
                 .onAppear { DebugLog.shared.record("navigation", "audio_outputs.open") }
         }
-        .alert("New tag", isPresented: $showsNewTag) {
-            TextField("Tag name", text: $newTagName)
-            Button("Create") {
-                guard let tag = store.addCustomTag(named: newTagName) else { return }
-                if let id = newTagCueID, let cue = track.cues.first(where: { $0.id == id }) {
-                    retag(cue, as: tag)
+        .sheet(isPresented: $showsNewTag) {
+            NavigationStack {
+                TagEditorForm(tag: nil) { tag in
+                    if let id = newTagCueID, let cue = track.cues.first(where: { $0.id == id }) {
+                        retag(cue, as: tag)
+                    }
                 }
             }
-            .disabled(newTagName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            Button("Cancel", role: .cancel) {}
+        }
+        .sheet(isPresented: $showsTagLibrary) { TagLibraryView() }
+        .sheet(item: $editingTag) { tag in
+            NavigationStack { TagEditorForm(tag: tag) }
         }
         .alert("Delete cue?", isPresented: Binding(
             get: { cueToDelete != nil }, set: { if !$0 { cueToDelete = nil } }
@@ -92,17 +101,19 @@ struct TrackWorkspace: View {
         } message: { cue in
             Text("Remove cue \(cue.number), “\(cue.label)”, from this track?")
         }
-        .task(id: WaveformSource(filename: track.mediaFilename, stripe: track.audioRouting.sourceStripe,
+        .task(id: WaveformSource(projectID: store.activeProjectID, filename: track.mediaFilename,
+                                 awaitingMedia: playback.isAwaitingDownload, stripe: track.audioRouting.sourceStripe,
                                  isolatesAllMusic: track.audioRouting.isolatesAllMusic)) {
             await analyzeWaveform()
         }
         .onChange(of: track.id) { _, _ in
             lastMarked = nil
-            filter = nil
+            filterID = nil
+            openSwipeCue = nil
             zoom = 1
         }
-        .onChange(of: filter) { _, kind in
-            DebugLog.shared.record("cues", "filter", details: ["tagID": kind?.id ?? "all"])
+        .onChange(of: filterID) { _, tagID in
+            DebugLog.shared.record("cues", "filter", details: ["tagID": tagID ?? "all"])
         }
         .onChange(of: zoom) { _, value in
             DebugLog.shared.record("timeline", "zoom", details: ["factor": String(Int(value))])
@@ -146,12 +157,20 @@ struct TrackWorkspace: View {
 
     private var titleBar: some View {
         HStack(spacing: 10) {
+            Button(action: browseProjects) {
+                VStack(spacing: 3) {
+                    Image(systemName: "folder").font(.body)
+                    Text("Projects").font(.caption2.weight(.medium))
+                }
+                .frame(minWidth: 48, minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(CueTheme.accent)
+            .accessibilityIdentifier("browseProjectsFromWorkspace")
+            .disabled(store.isImporting)
             Button(action: browseTracks) {
                 HStack(spacing: 10) {
-                    Image("CueMark")
-                        .resizable().scaledToFit().frame(width: 41, height: 41)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(store.project.name).font(.caption.weight(.medium))
                             .foregroundStyle(CueTheme.muted).lineLimit(1)
@@ -434,6 +453,7 @@ struct TrackWorkspace: View {
             WaveformView(samples: waveform, durationFrames: track.durationFrames,
                          preRollFrames: track.effectivePreRollFrames, positionFrame: playback.positionFrame,
                          cues: track.sortedCues.filter { $0.frame >= track.firstPlayableFrame },
+                         tagColors: Dictionary(uniqueKeysWithValues: store.project.availableTags.map { ($0.id, $0.color) }),
                          rate: track.rate, zoom: zoom, isLoading: waveformIsLoading, message: waveformError,
                          seek: playback.seek(to:))
                 .frame(height: height)
@@ -468,6 +488,7 @@ struct TrackWorkspace: View {
                         .background(CueTheme.accent, in: Capsule())
                 }
                 .accessibilityLabel(playback.isPlaying ? "Pause" : (playback.isPrepared ? "Play" : "Prepare audio"))
+                .disabled(playback.isAwaitingDownload)
                 Button { playback.step(frames: 1) } label: {
                     Image(systemName: "forward.frame.fill").frame(width: 44, height: 46)
                 }
@@ -482,6 +503,16 @@ struct TrackWorkspace: View {
             if playback.isPreparing {
                 ProgressView(value: playback.preparationProgress)
                     .accessibilityLabel("Preparing routed audio")
+            }
+            if let status = handoff.selectedMediaStatus {
+                HStack(spacing: 8) {
+                    if handoff.downloadingSelectedMedia { ProgressView().controlSize(.small) }
+                    Text(status).font(.footnote)
+                    Spacer(minLength: 0)
+                    if !handoff.downloadingSelectedMedia {
+                        Button("Retry") { handoff.retrySelectedMedia() }
+                    }
+                }
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 7)
@@ -521,6 +552,10 @@ struct TrackWorkspace: View {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
                     SectionHeading(title: "Mark a cue")
+                    Button { showsTagLibrary = true } label: {
+                        Image(systemName: "pencil").frame(minWidth: 44, minHeight: 44)
+                    }
+                    .accessibilityLabel("Edit tags")
                     Button("New Tag", systemImage: "plus") { beginNewTag() }
                         .font(.caption.weight(.semibold))
                         .fixedSize(horizontal: true, vertical: false)
@@ -540,6 +575,7 @@ struct TrackWorkspace: View {
                             .overlay(RoundedRectangle(cornerRadius: 13).stroke(kind.color.opacity(0.2), lineWidth: 1))
                         }
                         .buttonStyle(.plain)
+                        .contextMenu { Button("Edit Tag", systemImage: "pencil") { editingTag = kind } }
                         .accessibilityLabel("Mark \(kind.displayName) cue")
                         .disabled(store.needsRecovery)
                     }
@@ -559,9 +595,9 @@ struct TrackWorkspace: View {
                 HStack {
                     SectionHeading(title: "Cue list", subtitle: "\(visibleCues.count)")
                     Menu {
-                        Button("All tags") { filter = nil }
+                        Button("All tags") { filterID = nil }
                         ForEach(store.project.availableTags) { kind in
-                            Button(kind.displayName, systemImage: kind.symbolName) { filter = kind }
+                            Button(kind.displayName, systemImage: kind.symbolName) { filterID = kind.id }
                         }
                     } label: {
                         Image(systemName: filter == nil ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
@@ -572,7 +608,7 @@ struct TrackWorkspace: View {
                     HStack {
                         TagPill(tag: filter)
                         Spacer()
-                        Button("Clear") { self.filter = nil }.font(.caption)
+                        Button("Clear") { self.filterID = nil }.font(.caption)
                     }
                 }
                 if visibleCues.isEmpty {
@@ -581,7 +617,7 @@ struct TrackWorkspace: View {
                 } else {
                     LazyVStack(spacing: 8) {
                         ForEach(visibleCues) { cue in
-                            CueRow(cue: cue, track: track, tag: store.project.tag(for: cue),
+                            CueRow(openSwipeCue: $openSwipeCue, cue: cue, track: track, tag: store.project.tag(for: cue),
                                    tags: store.project.availableTags, isCurrent: currentCue?.id == cue.id,
                                    canEdit: !store.needsRecovery,
                                    seek: { playback.seek(to: cue.frame) },
@@ -603,7 +639,6 @@ struct TrackWorkspace: View {
     }
 
     private func beginNewTag(for cue: Cue? = nil) {
-        newTagName = ""
         newTagCueID = cue?.id
         showsNewTag = true
     }
@@ -620,6 +655,10 @@ struct TrackWorkspace: View {
         waveform = []
         waveformError = nil
         waveformIsLoading = false
+        if playback.isAwaitingDownload {
+            waveformError = "Waiting for track media"
+            return
+        }
         guard let url = store.mediaURL(for: track) else {
             waveformError = "Media unavailable"
             DebugLog.shared.record("waveform", "mediaMissing", details: context)
@@ -650,6 +689,7 @@ struct TrackWorkspace: View {
 }
 
 private struct CueRow: View {
+    @Binding var openSwipeCue: UUID?
     let cue: Cue
     let track: ShowTrack
     let tag: CueTag
@@ -661,6 +701,7 @@ private struct CueRow: View {
     let changeTag: (CueTag) -> Void
     let newTag: () -> Void
     let delete: () -> Void
+    @State private var choosesTag = false
 
     var body: some View {
         let clock = Timecode.format(track.timecodeStartFrames + cue.frame, rate: track.rate)
@@ -707,21 +748,31 @@ private struct CueRow: View {
         .overlay(RoundedRectangle(cornerRadius: 12)
             .stroke(isCurrent ? CueTheme.accent.opacity(0.35) : .clear, lineWidth: 1))
         .contextMenu { if canEdit { actions } }
+        .modifier(CueSwipeActions(openCue: $openSwipeCue, cueID: cue.id, canEdit: canEdit,
+                                  changeTag: { choosesTag = true }, delete: delete))
+        .confirmationDialog("Change tag for cue \(cue.number)", isPresented: $choosesTag,
+                            titleVisibility: .visible) {
+            tagActions
+            Button("Cancel", role: .cancel) {}
+        }
     }
 
     @ViewBuilder private var actions: some View {
         Menu("Change Tag", systemImage: "tag") {
-            ForEach(tags) { option in
-                Button {
-                    changeTag(option)
-                } label: {
-                    Label(option.displayName, systemImage: option.id == tag.id ? "checkmark" : option.symbolName)
-                }
-            }
-            Divider()
-            Button("New Tag…", systemImage: "plus", action: newTag)
+            tagActions
         }
         Button("Edit Cue", systemImage: "pencil", action: edit)
         Button("Delete Cue", systemImage: "trash", role: .destructive, action: delete)
+    }
+
+    @ViewBuilder private var tagActions: some View {
+        ForEach(tags) { option in
+            Button {
+                changeTag(option)
+            } label: {
+                Label(option.displayName, systemImage: option.id == tag.id ? "checkmark" : option.symbolName)
+            }
+        }
+        Button("New Tag…", systemImage: "plus", action: newTag)
     }
 }

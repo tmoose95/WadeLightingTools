@@ -18,6 +18,7 @@ struct MainView: View {
     @State private var showName = ""
     @State private var exportItem: ExportItem?
     @State private var showsTracks = false
+    @State private var showsProjects = false
     @State private var hidesTrackSidebar = false
     @State private var trackToDelete: ShowTrack?
 
@@ -30,34 +31,44 @@ struct MainView: View {
             let presentsTracks = store.selectedTrack == nil || (showsTracks && !pinned)
             ZStack {
                 CueTheme.backdrop.ignoresSafeArea()
-                HStack(spacing: 0) {
-                    if pinned, let width = sidebarWidth {
-                        trackNavigation(pinned: true)
-                            .frame(width: width)
-                            .accessibilityIdentifier("projectTrackSidebar")
-                        Divider()
-                    }
-                    if let track = store.selectedTrack {
-                        TrackWorkspace(track: track, browseTracks: {
-                            if sidebarWidth != nil {
-                                hidesTrackSidebar.toggle()
-                                showsTracks = false
-                            } else {
-                                showsTracks = true
+                if showsProjects || !store.hasActiveProject || store.needsRecovery {
+                    ProjectLibraryView(openWorkspace: {
+                        showsTracks = false
+                        showsProjects = false
+                    }, openSettings: { showsSettings = true })
+                } else {
+                    ZStack {
+                        HStack(spacing: 0) {
+                            if pinned, let width = sidebarWidth {
+                                trackNavigation(pinned: true)
+                                    .frame(width: width)
+                                    .accessibilityIdentifier("projectTrackSidebar")
+                                Divider()
                             }
-                        }, importMedia: { showsImporter = true }, exportCues: exportCSV, openSettings: { showsSettings = true })
+                            if let track = store.selectedTrack {
+                                TrackWorkspace(track: track, browseProjects: { showsProjects = true }, browseTracks: {
+                                    if sidebarWidth != nil {
+                                        hidesTrackSidebar.toggle()
+                                        showsTracks = false
+                                    } else {
+                                        showsTracks = true
+                                    }
+                                }, importMedia: { showsImporter = true }, exportCues: exportCSV, openSettings: { showsSettings = true })
+                            }
+                        }
+                        .accessibilityHidden(presentsTracks)
+                        .allowsHitTesting(!presentsTracks)
+                        if presentsTracks {
+                            trackNavigation(pinned: false)
+                        }
                     }
-                }
-                .accessibilityHidden(presentsTracks)
-                .allowsHitTesting(!presentsTracks)
-                if presentsTracks {
-                    trackNavigation(pinned: false)
                 }
             }
             .onChange(of: pinned) { _, visible in
                 if visible { showsTracks = false }
             }
         }
+        .environmentObject(handoff)
         .overlay(alignment: .top) {
             if store.isImporting && !showsTracks {
                 ProgressView("Checking imported media…")
@@ -85,7 +96,7 @@ struct MainView: View {
             DebugLog.shared.record("navigation", visible ? "settings.open" : "settings.close")
         }
         .onChange(of: store.selectedTrack, initial: true) { old, new in
-            guard let new else { playback.pause(); return }
+            guard let new else { handoff.loadSelection(); return }
             // SwiftUI supplies equal old/new values for the initial invocation.
             // Load that initial selection as well as later transport changes.
             if old == new || old?.id != new.id || old?.rate != new.rate ||
@@ -95,7 +106,7 @@ struct MainView: View {
                 old?.audioRouting != new.audioRouting ||
                 old?.preRollEnabled != new.preRollEnabled ||
                 old?.preRollFrames != new.preRollFrames {
-                loadSelection()
+                handoff.loadSelection()
             }
         }
         .onChange(of: scenePhase) { _, phase in
@@ -146,7 +157,15 @@ struct MainView: View {
         }
         .alert("Project name", isPresented: $showsRename) {
             TextField("Project name", text: $showName)
-            Button("Save") { store.renameProject(showName) }
+            Button("Save") {
+                guard let id = store.activeProjectID else { return }
+                let name = showName
+                Task {
+                    do { try await handoff.renameProject(id, to: name) }
+                    catch { store.errorMessage = error.localizedDescription }
+                }
+            }
+            .disabled(showName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Button("Cancel", role: .cancel) {}
         }
         .alert("Remove track?", isPresented: Binding(
@@ -161,7 +180,7 @@ struct MainView: View {
         } message: {
             Text("This removes the track and its cue list from this project. Your original imported file stays in Files.")
         }
-        .alert("CueCode", isPresented: Binding(
+        .alert("CodeCues", isPresented: Binding(
             get: { store.errorMessage != nil || playback.errorMessage != nil },
             set: { if !$0 { store.errorMessage = nil; playback.errorMessage = nil } }
         )) {
@@ -177,10 +196,15 @@ struct MainView: View {
     private func trackNavigation(pinned: Bool) -> some View {
         NavigationStack {
             sidebar
-                .navigationTitle(pinned ? "Tracks" : "CueCode")
+                .navigationTitle("Tracks")
                 .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Projects") { showsProjects = true }
+                        .accessibilityIdentifier("browseProjectsFromTracks")
+                        .disabled(store.isImporting)
+                    }
                     if !pinned && store.selectedTrack != nil {
-                        ToolbarItem(placement: .cancellationAction) {
+                        ToolbarItem(placement: .confirmationAction) {
                             Button("Done") { showsTracks = false }
                         }
                     }
@@ -197,7 +221,7 @@ struct MainView: View {
                                 exportCSV()
                             }
                             Button("Settings", systemImage: "gearshape") { showsSettings = true }
-                            Button("About CueCode", systemImage: "info.circle") {
+                            Button("About CodeCues", systemImage: "info.circle") {
                                 showsAbout = true
                             }
                         } label: {
@@ -215,25 +239,11 @@ struct MainView: View {
             Section {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(store.project.name).font(.title3.weight(.semibold))
-                    Text("\(store.project.tracks.count) tracks · saved on this device")
+                    Text(store.project.tracks.count == 1 ? "1 track" : "\(store.project.tracks.count) tracks")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 8)
                 .listRowBackground(Color.clear)
-            }
-            if store.needsRecovery {
-                Section {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Label("Project needs recovery", systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.orange)
-                        Text("The original file is preserved. Create a fresh practice project after copying the unreadable file to recovery storage.")
-                            .font(.caption)
-                        Button("Preserve file & start practice") {
-                            store.recoverWithPracticeShow()
-                        }
-                        .disabled(store.isImporting)
-                    }
-                }
             }
             Section("Tracks") {
                 ForEach(store.project.tracks) { track in
@@ -275,22 +285,9 @@ struct MainView: View {
                 }
                 .disabled(store.isImporting || store.needsRecovery)
             }
-            Section {
-                Label("Offline programming workspace", systemImage: "internaldrive")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
         }
         .listStyle(.sidebar)
         .disabled(store.isImporting)
-    }
-
-    private func loadSelection() {
-        if let track = store.selectedTrack {
-            playback.load(track: track, url: store.mediaURL(for: track))
-        } else {
-            playback.pause()
-        }
-        handoff.selectionLoaded()
     }
 
     private func exportCSV() {
@@ -305,18 +302,18 @@ struct AboutView: View {
         NavigationStack {
             List {
                 Section {
-                    Label("CueCode", systemImage: "waveform.path")
+                    Label("CodeCues", systemImage: "waveform.path")
                         .font(.largeTitle.bold()).foregroundStyle(CueTheme.accent)
                     Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2")")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Section("This first version") {
+                Section("Programming") {
                     Text("Mark cues with built-in or custom tags. Tap a cue to jump to its timecode. The menu beside each cue lets you change its tag, edit it, or delete it. Export the cue sheet as CSV.")
-                    Text("The included practice track is an original 120 BPM click track for learning the controls.")
+                    Text("Open Projects to create a show, rename it, or switch to another project. Import audio or video from the project's track list.")
                 }
                 Section("Timing") {
                     Text("Import detects recorded LTC and patches music and timecode to their source sides. Confirmed 24, 25, and 30 fps non-drop clocks set the timeline start. Track Settings lets you adjust the source, start, rate, and up to three seconds of generated pre-roll.")
-                    Text("Playback pauses when CueCode leaves the foreground.")
+                    Text("Playback pauses when CodeCues leaves the foreground.")
                 }
                 Section("Outputs") {
                     Text("Assign each available channel to track audio left, right, mono, LTC, or mute. Generated LTC and music use one audio timeline. An interface change pauses playback.")

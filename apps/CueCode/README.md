@@ -4,7 +4,7 @@ Native iPhone and iPad programming workspace by Aaron Wade / WadeLightingTools.
 
 CodeCues is for breaking down tracks, placing programming cues, and playing media with configurable LTC timecode and audio routing. It uses an original interface and implementation inspired by the workflow discussed for CuePoints.
 
-**Version 0.6.0 (10).** The app targets iOS and iPadOS 17 and later. Use Xcode 27.1 or later to build with the Duo layout APIs.
+**Version 0.6.0 (11).** The app targets iOS and iPadOS 17 and later. Use Xcode 27.1 or later to build with the Duo layout APIs.
 
 ## Generator
 
@@ -73,7 +73,7 @@ After reconnecting an interface, open **Audio outputs** and check its jack assig
 - The full-height playback column sits on the right, beneath the Duo’s system controls. It shows absolute timecode, a vertical seek slider, start, previous and next frame, play/pause, and playback status. Drag down to seek forward. On a fully open iPhone Duo in portrait, the transport runs along the bottom and the waveform has a horizontal seek slider.
 - A wide iPad window keeps the track list visible beside the timeline and cues. Narrow windows stack the workspace controls.
 - Import one audio or video file per track through Files.
-- Zoom, seek, and step through the decoded music waveform. Selecting a recorded stripe excludes that channel from the waveform and the music mix.
+- The music waveform has its own row across the available workspace or fold pane. Zoom up to 128× to inspect a transition. At higher zoom CodeCues reads the visible audio again and draws its positive and negative peaks. Drag the waveform to pan, tap to seek, or use the frame buttons for fine positioning. Selecting a recorded stripe excludes that channel from the waveform and the music mix.
 - Mark cues with the five built-in tags or create your own project tags. Use **New Tag** in the workspace, or tap the pencil to open **Edit Tags** and use **+** there. Select an existing tag to edit its name, icon, or color across the project. The CSV Department column uses its current name.
 - Tap a cue’s tag or row to seek to its exact frame. Tapping a dot in the waveform’s marker lane also seeks to the cue.
 - Swipe right on a cue for **Change Tag** or **Rename Cue**. Rename changes just that cue’s label. Swipe left for **Delete**, which asks for confirmation. Tap the ellipsis to edit cue details.
@@ -87,12 +87,18 @@ After reconnecting an interface, open **Audio outputs** and check its jack assig
 
 There are no console command, OSC firing, GO, show-calling, or show-operation features.
 
+## Export timecode ranges for grandMA3
+
+In CodeCues, choose **Export → Export to grandMA3** to save one XML file for the project. The file contains one Timecode pool object with a named group for each CodeCues track. Inside each group, the **Cue points** track holds one passive, one-frame time range per cue at its absolute timecode. The cue label names the range. Its note contains the cue number, tag name and any cue notes.
+
+To test from a USB drive, save the XML in `grandMA3/gma3_library/datapools/timecodes/` on that drive. In grandMA3 onPC, open **Show Creator → Import** and select **Timecodes**. Under **Drive**, select the USB drive and choose the XML file. Under **Local**, choose a free Timecode pool slot as the destination and import. Open each group’s **Cue points** track and check the range positions and notes against the CodeCues project. Native onPC import verification is pending. [grandMA3 import instructions](https://help.malighting.com/grandMA3/2.5/HTML/import-export.html)
+
 ## Exchange cue lists with CuePoints
 
 1. In CuePoints on the Mac, choose **File → Export → Spreadsheet**, select the tracks and cue types, choose **Single Cuelist** and **CSV**, and export. To bring recordings along, use **File → Save As Bundle** in an empty folder. The bundle contains a sibling folder named `CP_Media_Bundle`.
 2. In CodeCues, open **Projects → Import CuePoints CSV**. Select the CSV, name the new project, and review its tracks. The Generic export omits the frame rate and music start. Enter the timecode of each track’s first media frame, which can precede its first cue. CodeCues also accepts the CuePoints Full Export column names and reads the supplied frame rates.
 3. To attach recordings, choose the bundle folder or its `CP_Media_Bundle` folder during review. CodeCues copies unique filename matches into the project. You can import cues with media missing and use **Link Media** on a track later. CodeCues supports 24, 25 and 30 fps non-drop-frame.
-4. Tap **Export** in the workspace or track list. **Project Cue Sheet CSV** exports the CodeCues cue sheet. Under **CuePoints**, **Current Track CSV** prepares the selected track for the desktop importer, and **Whole Project CSV** includes cues from all tracks. **Folder with Media** saves both forms, the available recordings, and a **Track List.csv** with track order, frame rates, music starts and corresponding filenames. Existing exports keep their own folders.
+4. Tap **Export** in the workspace or track list. Under **CuePoints**, **Current Track CSV** prepares the selected track for the desktop importer, and **Whole Project CSV** includes cues from all tracks. **Folder with Media** saves both forms, the available recordings, and a **Track List.csv** with track order, frame rates, music starts and corresponding filenames. Existing exports keep their own folders.
 5. In CuePoints, select the destination track with the same music start and use **File → Import CuePoints From File → To Current Track Comma Separated**. Choose its individual sheet. In **Match Columns**, set the frame rate and review the mappings below. Leave **Rename track on import** off to retain the destination name. **Merge** adds the returned cues alongside the existing ones. **Replace** replaces that track’s cue list.
 
 | CuePoints import field | Generic heading | Full Export heading |
@@ -212,7 +218,7 @@ Use the actual iPhone Duo, interface, cabling, and receiving console:
 - Mono/stereo source audio; unsupported multichannel sources are rejected.
 - The cue timeline and generator support 24, 25, and 30 fps non-drop. A file with no confirmed compatible clock needs manual timing review.
 - No MTC, Art-Net, external chase or NDI.
-- No console-specific project export or CuePoints-native project compatibility.
+- Native CuePoints `.cptsp` project exchange remains unavailable.
 - Routing preferences are stored per track in this first iteration.
 - Foreground operation; no background playback mode.
 

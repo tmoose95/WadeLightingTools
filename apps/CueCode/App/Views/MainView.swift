@@ -65,7 +65,7 @@ struct MainView: View {
                                     }
                                 }, importMedia: { chooseFile(.addMedia(store.activeProjectID)) },
                                 linkMedia: { chooseFile(.linkMedia(store.project.id, track.id)) },
-                                exportCues: exportCSV, exportCuePoints: exportCuePointsCSV,
+                                exportGrandMA3: exportGrandMA3, exportCuePoints: exportCuePointsCSV,
                                 exportFolder: { chooseFile(.exportFolder(store.project.id)) }, openSettings: { showsSettings = true })
                                     .environment(\.layoutDirection, direction)
                             }
@@ -240,7 +240,8 @@ struct MainView: View {
                     }
                     if !pinned {
                         ToolbarItem(placement: .topBarTrailing) {
-                            ProjectExportMenu(selectedTrackID: store.selectedTrack?.id, exportCueSheet: exportCSV,
+                            ProjectExportMenu(selectedTrackID: store.selectedTrack?.id, hasTracks: !store.project.tracks.isEmpty,
+                                              exportGrandMA3: exportGrandMA3,
                                               exportCuePointsCSV: exportCuePointsCSV,
                                               exportFolder: { chooseFile(.exportFolder(store.project.id)) })
                         }
@@ -369,8 +370,8 @@ struct MainView: View {
         catch { store.errorMessage = error.localizedDescription }
     }
 
-    private func exportCSV() {
-        do { exportItem = ExportItem(url: try store.exportCSV()) }
+    private func exportGrandMA3() {
+        do { exportItem = ExportItem(url: try store.exportGrandMA3()) }
         catch { store.errorMessage = error.localizedDescription }
     }
 }
@@ -402,7 +403,7 @@ struct AboutView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Programming") {
-                    Text("Mark cues with built-in or custom tags. Tap a cue to jump to its timecode. The menu beside each cue lets you change its tag, edit it, or delete it. Export the cue sheet as CSV.")
+                    Text("Mark cues with built-in or custom tags. Tap a cue to jump to its timecode. The menu beside each cue lets you change its tag, edit it, or delete it. Use Export to send the project to grandMA3 or save a CuePoints CSV.")
                     Text("Open Projects to create a show, rename it, or switch to another project. Import audio or video from the project's track list.")
                 }
                 Section("Timing") {

@@ -15,7 +15,7 @@ struct TrackWorkspace: View {
     let browseTracks: () -> Void
     let importMedia: () -> Void
     let linkMedia: () -> Void
-    let exportCues: () -> Void
+    let exportGrandMA3: () -> Void
     let exportCuePoints: (UUID?) -> Void
     let exportFolder: () -> Void
     let openSettings: () -> Void
@@ -31,7 +31,8 @@ struct TrackWorkspace: View {
     @State private var showsTagLibrary = false
     @State private var editingTag: CueTag?
     @State private var newTagCueID: UUID?
-    @State private var waveform: [Float] = []
+    @State private var waveform: WaveformEnvelope = .empty
+    @State private var waveformMedia: WaveformMediaSource?
     @State private var waveformIsLoading = false
     @State private var waveformError: String?
     @State private var zoom: Double = 1
@@ -261,7 +262,7 @@ struct TrackWorkspace: View {
             .accessibilityLabel("Project tracks")
             .accessibilityValue(track.name)
             Spacer(minLength: 0)
-            ProjectExportMenu(selectedTrackID: track.id, exportCueSheet: exportCues,
+            ProjectExportMenu(selectedTrackID: track.id, hasTracks: !store.project.tracks.isEmpty, exportGrandMA3: exportGrandMA3,
                               exportCuePointsCSV: exportCuePoints, exportFolder: exportFolder)
                 .foregroundStyle(CueTheme.accent)
             Menu {
@@ -346,7 +347,8 @@ struct TrackWorkspace: View {
             VStack(alignment: .leading, spacing: 10) {
                 titleBar
                 signalControls
-                monitor(wide: false, waveformHeight: height < 500 ? 76 : 105)
+                waveformPanel(height: height < 500 ? 85 : 128)
+                readoutPanel()
                 markPanel
                 cuePanel
             }
@@ -362,20 +364,16 @@ struct TrackWorkspace: View {
                 titleBar
                 signalControls.fixedSize(horizontal: true, vertical: false)
             }
-            ViewThatFits(in: .vertical) {
-                VStack(spacing: 12) {
-                    monitor(wide: true, waveformHeight: min(156, max(92, size.height * 0.15)))
-                        .fixedSize(horizontal: false, vertical: true)
-                    studioLower(width: size.width)
-                        .frame(minHeight: 155)
-                }
+            waveformPanel(height: min(170, max(94, size.height * 0.20)))
+            HStack(alignment: .top, spacing: 12) {
                 ScrollView {
                     VStack(spacing: 12) {
-                        monitor(wide: true, waveformHeight: 92)
+                        readoutPanel()
                         markPanel
-                        cuePanel
                     }
                 }
+                .frame(width: min(380, size.width * 0.40))
+                ScrollView { cuePanel }
             }
         }
         .padding(.horizontal, 18).padding(.vertical, 8)
@@ -383,26 +381,18 @@ struct TrackWorkspace: View {
         .accessibilityIdentifier("studioWorkspace")
     }
 
-    private func studioLower(width: CGFloat) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            ScrollView { markPanel }
-                .frame(width: min(380, width * 0.40))
-            ScrollView { cuePanel }
-        }
-    }
-
     private func tablet(size: CGSize) -> some View {
         let cueWidth = min(400, max(245, size.width * 0.31))
-        let timelineWidth = size.width - cueWidth - 48
         return VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 16) {
                 titleBar
                 signalControls.fixedSize(horizontal: true, vertical: false)
             }
+            waveformPanel(height: min(218, max(112, size.height * 0.21)))
             HStack(alignment: .top, spacing: 16) {
                 ScrollView {
                     VStack(spacing: 14) {
-                        monitor(wide: timelineWidth >= 600, waveformHeight: min(210, max(112, size.height * 0.23)))
+                        readoutPanel(wide: size.width - cueWidth - 48 >= 570)
                         markPanel
                     }
                 }
@@ -423,7 +413,8 @@ struct TrackWorkspace: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     titleBar
-                    monitor(wide: pane.size.width > 530, waveformHeight: min(165, max(80, pane.size.height * 0.25)))
+                    waveformPanel(height: min(176, max(86, pane.size.height * 0.25)))
+                    readoutPanel(wide: pane.size.width >= 570)
                 }
                 .padding(12)
             }
@@ -455,34 +446,38 @@ struct TrackWorkspace: View {
         .accessibilityIdentifier("foldControls")
     }
 
-    private func monitor(wide: Bool, waveformHeight: CGFloat) -> some View {
+    private func waveformPanel(height: CGFloat) -> some View {
+        Panel(inset: 10) {
+            timeline(height: height)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("waveformViewer")
+    }
+
+    private func readoutPanel(wide: Bool = false) -> some View {
         Panel {
-            VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: 10) {
                 if wide && !typeSize.isAccessibilitySize {
-                    HStack(alignment: .center, spacing: 17) {
-                        VStack(alignment: .leading, spacing: 14) {
-                            timeDisplay
-                            upcomingCue
-                        }
-                        .frame(idealWidth: 248, maxWidth: 290, alignment: .leading)
-                        Divider()
-                        timeline(height: waveformHeight)
-                            .frame(minWidth: 200, maxWidth: .infinity)
+                    HStack(alignment: .center, spacing: 14) {
+                        timeDisplay.frame(maxWidth: .infinity, alignment: .leading)
+                        Divider().frame(height: 52)
+                        upcomingCue.frame(maxWidth: .infinity, alignment: .leading)
                     }
                 } else {
                     timeDisplay
-                    timeline(height: waveformHeight)
                     Divider()
                     upcomingCue
                 }
                 if track.isVideo {
                     ReferenceVideoView(player: playback.player)
-                        .frame(maxHeight: wide ? 160 : 205)
+                        .frame(maxHeight: 190)
                         .frame(maxWidth: .infinity)
                         .accessibilityLabel("Reference video")
                 }
             }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("workspaceTimeDisplay")
     }
 
     private var timeDisplay: some View {
@@ -513,13 +508,13 @@ struct TrackWorkspace: View {
                 }
                 .accessibilityLabel("Zoom out").disabled(zoom <= 1)
                 Text("\(Int(zoom))×").font(.caption2.monospacedDigit()).foregroundStyle(CueTheme.muted)
-                Button { zoom = min(16, zoom * 2) } label: {
+                Button { zoom = min(WaveformView.maximumZoom, zoom * 2) } label: {
                     Image(systemName: "plus.magnifyingglass").frame(width: 34, height: 36)
                 }
-                .accessibilityLabel("Zoom in").disabled(zoom >= 16)
+                .accessibilityLabel("Zoom in").disabled(zoom >= WaveformView.maximumZoom)
             }
             .buttonStyle(.plain).foregroundStyle(CueTheme.trace)
-            WaveformView(samples: waveform, durationFrames: track.durationFrames,
+            WaveformView(overview: waveform, source: waveformMedia, durationFrames: track.durationFrames,
                          preRollFrames: track.effectivePreRollFrames, positionFrame: playback.positionFrame,
                          cues: track.sortedCues.filter { $0.frame >= track.firstPlayableFrame },
                          tagColors: Dictionary(uniqueKeysWithValues: store.project.availableTags.map { ($0.id, $0.color) }),
@@ -879,7 +874,8 @@ struct TrackWorkspace: View {
 
     private func analyzeWaveform() async {
         let context = ["trackID": track.id.uuidString, "stripe": track.audioRouting.sourceStripe.rawValue]
-        waveform = []
+        waveform = .empty
+        waveformMedia = nil
         waveformError = nil
         waveformIsLoading = false
         if playback.isAwaitingDownload {
@@ -895,15 +891,22 @@ struct TrackWorkspace: View {
             DebugLog.shared.record("waveform", "mediaMissing", details: context)
             return
         }
+        if track.audioRouting.isolatesAllMusic {
+            waveformError = "No music channel"
+            return
+        }
         waveformIsLoading = true
         DebugLog.shared.record("waveform", "analyzing", details: context)
         do {
-            let result = try await WaveformAnalyzer.samples(url: url, bins: 1000, stripe: track.audioRouting.sourceStripe,
-                                                            isolatesAllMusic: track.audioRouting.isolatesAllMusic)
+            let source = WaveformMediaSource(url: url, stripe: track.audioRouting.sourceStripe,
+                                             isolatesAllMusic: track.audioRouting.isolatesAllMusic)
+            waveformMedia = source
+            let result = try await WaveformAnalyzer.envelope(url: source.url, bins: 4096, stripe: source.stripe,
+                                                              isolatesAllMusic: source.isolatesAllMusic)
             try Task.checkCancellation()
             waveform = result
             waveformIsLoading = false
-            DebugLog.shared.record("waveform", "analyzed", details: context.merging(["bins": String(result.count)]) { _, new in new })
+            DebugLog.shared.record("waveform", "analyzed", details: context.merging(["bins": String(result.peaks.count)]) { _, new in new })
         } catch is CancellationError {
             DebugLog.shared.record("waveform", "cancelled", details: context)
             return

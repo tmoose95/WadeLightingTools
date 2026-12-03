@@ -583,6 +583,30 @@ final class AppStore: ObservableObject {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
+    func exportGrandMA3() throws -> URL {
+        do {
+            guard let id = activeProjectID else { throw LocalLibraryError.noSelection }
+            try requireLiveProject(id)
+            let xml = try GrandMA3Export.xml(for: project)
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("CodeCues-MA3", isDirectory: true)
+                .appendingPathComponent(UUID().uuidString, isDirectory: true)
+            let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: " -_"))
+            let title = project.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let safe = String(title.prefix(60).unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" })
+            let url = directory.appendingPathComponent(safe.isEmpty ? "CodeCues" : "CodeCues-" + safe)
+                .appendingPathExtension("xml")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            do { try Data(xml.utf8).write(to: url, options: .atomic) }
+            catch { try? FileManager.default.removeItem(at: directory); throw error }
+            DebugLog.shared.record("project", "grandma3_exported", details: ["tracks": String(project.tracks.count)])
+            return url
+        } catch {
+            DebugLog.shared.record("project", "grandma3_export_failed", details: diagnosticErrorFields(error))
+            throw error
+        }
+    }
+
     func exportCSV() throws -> URL {
         do {
             let url = try writeCSV()

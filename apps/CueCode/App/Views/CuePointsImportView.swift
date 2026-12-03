@@ -238,16 +238,16 @@ struct CuePointsImportView: View {
 
 struct ProjectExportMenu: View {
     let selectedTrackID: UUID?
-    let exportCueSheet: () -> Void
+    let hasTracks: Bool
+    let exportGrandMA3: () -> Void
     let exportCuePointsCSV: (UUID?) -> Void
     let exportFolder: () -> Void
 
     var body: some View {
         Menu {
-            Section("CodeCues") {
-                Button("Project Cue Sheet CSV", action: exportCueSheet)
-                    .accessibilityIdentifier("exportCueSheetCSV")
-            }
+            Button("Export to grandMA3", action: exportGrandMA3)
+                .disabled(!hasTracks)
+                .accessibilityIdentifier("exportGrandMA3")
             Section("CuePoints") {
                 Button("Current Track CSV") {
                     if let selectedTrackID { exportCuePointsCSV(selectedTrackID) }

@@ -19,6 +19,7 @@ struct MainView: View {
     @State private var exportItem: ExportItem?
     @State private var showsTracks = false
     @State private var showsProjects = false
+    @State private var projectFolderPath: [UUID] = []
     @State private var hidesTrackSidebar = false
     @State private var trackToDelete: ShowTrack?
 
@@ -32,7 +33,7 @@ struct MainView: View {
             ZStack {
                 CueTheme.backdrop.ignoresSafeArea()
                 if showsProjects || !store.hasActiveProject || store.needsRecovery {
-                    ProjectLibraryView(openWorkspace: {
+                    ProjectLibraryView(path: $projectFolderPath, openWorkspace: {
                         showsTracks = false
                         showsProjects = false
                     }, openSettings: { showsSettings = true })
@@ -46,7 +47,7 @@ struct MainView: View {
                                 Divider()
                             }
                             if let track = store.selectedTrack {
-                                TrackWorkspace(track: track, browseProjects: { showsProjects = true }, browseTracks: {
+                                TrackWorkspace(track: track, browseProjects: browseProjectLibrary, browseTracks: {
                                     if sidebarWidth != nil {
                                         hidesTrackSidebar.toggle()
                                         showsTracks = false
@@ -83,6 +84,14 @@ struct MainView: View {
         }
         .task(id: scenePhase) { if scenePhase == .active { await handoff.foreground() } }
         .onChange(of: store.project) { _, _ in handoff.projectChanged() }
+        .onChange(of: store.activeProjectID) { old, current in
+            guard current == nil, let old, store.organization.deletedProjectIDs.contains(old) else { return }
+            importSettings = nil
+            trackToDelete = nil
+            showsRename = false
+            showsTracks = false
+            showsProjects = true
+        }
         .onReceive(NotificationCenter.default.publisher(for: .NSUbiquityIdentityDidChange)) { _ in
             Task { try? await handoff.synchronize() }
         }
@@ -193,13 +202,19 @@ struct MainView: View {
         }
     }
 
+    private func browseProjectLibrary() {
+        let currentFolder = store.activeProjectID.flatMap { store.organization.folderID(for: $0) }
+        projectFolderPath = currentFolder.map { [$0] } ?? []
+        showsProjects = true
+    }
+
     private func trackNavigation(pinned: Bool) -> some View {
         NavigationStack {
             sidebar
                 .navigationTitle("Tracks")
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button("Projects") { showsProjects = true }
+                        Button("Projects", action: browseProjectLibrary)
                         .accessibilityIdentifier("browseProjectsFromTracks")
                         .disabled(store.isImporting)
                     }

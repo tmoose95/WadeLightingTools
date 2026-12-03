@@ -14,6 +14,7 @@ struct ImportedTrack: Identifiable {
 final class AppStore: ObservableObject {
     @Published private(set) var project: ShowProject
     @Published private(set) var projects: [LocalProjectEntry] = []
+    @Published private(set) var organization = ProjectOrganization()
     @Published private(set) var activeProjectID: UUID?
     var hasActiveProject: Bool { activeProjectID != nil }
     @Published var selectedTrackID: UUID? {
@@ -23,8 +24,8 @@ final class AppStore: ObservableObject {
                 var selection = savedSelection
                 selection.tracks[id.uuidString] = selectedTrackID
                 do {
-                    try library.select(selection)
-                    savedSelection = selection
+                    try requireLiveProject(id)
+                    savedSelection = try library.select(selection)
                 } catch { errorMessage = error.localizedDescription }
             }
             DebugLog.shared.record("project", "track_selected", details: ["trackID": selectedTrackID?.uuidString ?? "none"])
@@ -71,11 +72,12 @@ final class AppStore: ObservableObject {
     }
 
     private func loadLibrary() throws {
+        organization = try library.loadOrganization()
         let contents = try library.load()
-        projects = contents.entries
+        projects = contents.entries.filter { !organization.deletedProjectIDs.contains($0.id) }
         savedSelection = contents.selection
         legacyMediaProjectID = contents.legacyMediaOwner
-        if let id = savedSelection.activeID {
+        if let id = savedSelection.activeID, !organization.deletedProjectIDs.contains(id) {
             let selected = try library.project(id)
             assign(selected, trackID: savedSelection.tracks[id.uuidString])
         }
@@ -84,8 +86,14 @@ final class AppStore: ObservableObject {
         }
     }
 
+    private func requireLiveProject(_ id: UUID) throws {
+        let latest = try library.loadOrganization()
+        if latest != organization { reflectOrganization(latest) }
+        guard !latest.deletedProjectIDs.contains(id) else { throw ProjectOrganizationError.deletedProject }
+    }
+
     func localProject(_ id: UUID) throws -> ShowProject {
-        if id == activeProjectID { return project }
+        try requireLiveProject(id)
         return try library.project(id)
     }
 
@@ -95,26 +103,32 @@ final class AppStore: ObservableObject {
 
     func cacheProject(_ candidate: ShowProject) throws {
         guard canPersist else { throw HandoffStoreError.recoveryRequired }
+        try requireLiveProject(candidate.id)
         try candidate.validated()
         guard !projects.contains(where: { $0.id == candidate.id }) else { return }
         try write(candidate)
     }
 
     @discardableResult
-    func createProject(named name: String) throws -> UUID {
+    func createProject(named name: String, in folderID: UUID? = nil) throws -> UUID {
         try requireSwitch()
         let trimmed = try Self.projectName(name)
         let next = ShowProject(name: trimmed)
         let entry = try library.save(next, createdAt: Date())
-        do { try open(next, selection: nil) }
-        catch {
+        do {
+            if let folderID { organization = try library.moveProject(next.id, to: folderID) }
+            try open(next, selection: nil)
+        } catch {
             // This call created the empty document and has not published it.
             // A failed selection must not turn the next Create tap into a duplicate.
-            do { try library.discardNewDocument(next) }
-            catch {
+            do {
+                try library.discardNewDocument(next)
+            } catch {
                 projects = LocalProjectLibrary.sorted(projects + [entry])
                 throw LocalLibraryError.createdButNotOpened
             }
+            if organization.folderID(for: next.id) != nil,
+               let cleaned = try? library.moveProject(next.id, to: nil) { organization = cleaned }
             throw error
         }
         projects = LocalProjectLibrary.sorted(projects + [entry])
@@ -136,6 +150,69 @@ final class AppStore: ObservableObject {
         DebugLog.shared.record("project", "project_renamed")
     }
 
+    @discardableResult
+    func createFolder(named name: String) throws -> UUID {
+        guard canPersist else { throw HandoffStoreError.recoveryRequired }
+        let id = UUID()
+        reflectOrganization(try library.createFolder(id: id, named: name))
+        DebugLog.shared.record("library", "folder_created")
+        return id
+    }
+
+    func renameFolder(_ id: UUID, to name: String) throws {
+        guard canPersist else { throw HandoffStoreError.recoveryRequired }
+        reflectOrganization(try library.renameFolder(id, to: name))
+        DebugLog.shared.record("library", "folder_renamed")
+    }
+
+    func deleteFolder(_ id: UUID) throws {
+        guard canPersist else { throw HandoffStoreError.recoveryRequired }
+        reflectOrganization(try library.deleteFolder(id))
+        DebugLog.shared.record("library", "folder_deleted")
+    }
+
+    func moveProject(_ id: UUID, to folderID: UUID?) throws {
+        guard canPersist else { throw HandoffStoreError.recoveryRequired }
+        reflectOrganization(try library.moveProject(id, to: folderID))
+        DebugLog.shared.record("library", "project_moved")
+    }
+
+    func deleteProject(_ id: UUID) throws {
+        guard canPersist else { throw HandoffStoreError.recoveryRequired }
+        if id == activeProjectID { try requireSwitch() }
+        reflectOrganization(try library.deleteProject(id))
+        DebugLog.shared.record("library", "project_deleted")
+    }
+
+    func applyOrganization(_ incoming: ProjectOrganization) throws {
+        guard canPersist else { throw HandoffStoreError.recoveryRequired }
+        reflectOrganization(try library.mergeOrganization(incoming))
+    }
+
+    private func reflectOrganization(_ updated: ProjectOrganization) {
+        if organization != updated { organization = updated }
+        let deleted = updated.deletedProjectIDs
+        if projects.contains(where: { deleted.contains($0.id) }) {
+            projects.removeAll { deleted.contains($0.id) }
+        }
+        if let id = activeProjectID, deleted.contains(id) {
+            switching = true
+            activeProjectID = nil
+            selectedTrackID = nil
+            project = ShowProject(name: "", tracks: [])
+            openEditors.removeAll()
+            switching = false
+        }
+        var selection = savedSelection
+        if let id = selection.activeID, deleted.contains(id) { selection.activeID = nil }
+        selection.tracks = selection.tracks.filter { item in
+            UUID(uuidString: item.key).map { !deleted.contains($0) } ?? true
+        }
+        // A durable tombstone also filters the on-disk pointer when loading.
+        // A stale scene must not overwrite a different scene's current selection.
+        savedSelection = selection
+    }
+
     private static func projectName(_ name: String) throws -> String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw LocalLibraryError.emptyName }
@@ -148,13 +225,18 @@ final class AppStore: ObservableObject {
     }
 
     private func open(_ next: ShowProject, selection: UUID?) throws {
+        try requireLiveProject(next.id)
         let requested = next.tracks.first(where: { $0.id == selection })?.id
         let trackID = requested ?? next.tracks.first?.id
         var pointer = savedSelection
         pointer.activeID = next.id
         pointer.tracks[next.id.uuidString] = requested
-        try library.select(pointer)
-        savedSelection = pointer
+        let accepted = try library.select(pointer)
+        guard accepted.activeID == next.id else {
+            reflectOrganization(try library.loadOrganization())
+            throw ProjectOrganizationError.deletedProject
+        }
+        savedSelection = accepted
         assign(next, trackID: trackID)
     }
 
@@ -190,6 +272,7 @@ final class AppStore: ObservableObject {
     /// transport downloads the selected asset into its project-scoped folder.
     func activateHandoff(_ candidate: ShowProject, selection: UUID?, allowPendingMedia: Bool = false) throws {
         try requireSwitch()
+        try requireLiveProject(candidate.id)
         try candidate.validated()
         let media = mediaDirectory(for: candidate.id)
         if !allowPendingMedia {
@@ -351,7 +434,7 @@ final class AppStore: ObservableObject {
             reportReadOnly(action: "import")
             return nil
         }
-        guard hasActiveProject else {
+        guard let importingProjectID = activeProjectID else {
             errorMessage = LocalLibraryError.noSelection.localizedDescription
             return nil
         }
@@ -452,6 +535,7 @@ final class AppStore: ObservableObject {
                 audioRouting: routing
             )
             try Task.checkCancellation()
+            guard activeProjectID == importingProjectID else { throw CancellationError() }
             var candidate = project
             candidate.tracks.append(track)
             if commit(candidate, action: "media_imported", details: [
@@ -553,7 +637,12 @@ final class AppStore: ObservableObject {
 
     private func write(_ candidate: ShowProject) throws {
         let created = projects.first(where: { $0.id == candidate.id })?.createdAt ?? Date()
-        let entry = try library.save(candidate, createdAt: created)
+        let entry: LocalProjectEntry
+        do { entry = try library.save(candidate, createdAt: created) }
+        catch ProjectOrganizationError.deletedProject {
+            reflectOrganization(try library.loadOrganization())
+            throw ProjectOrganizationError.deletedProject
+        }
         projects = LocalProjectLibrary.sorted(projects.filter { $0.id != entry.id } + [entry])
     }
 

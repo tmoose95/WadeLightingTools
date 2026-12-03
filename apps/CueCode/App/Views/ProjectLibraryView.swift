@@ -3,96 +3,182 @@ import SwiftUI
 struct ProjectLibraryView: View {
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var handoff: ProjectHandoffSync
+    @Binding var path: [UUID]
     let openWorkspace: () -> Void
     let openSettings: () -> Void
 
-    @State private var nameRequest: ProjectNameRequest?
+    @State private var nameRequest: LibraryNameRequest?
+    @State private var moving: HandoffProjectChoice?
+    @State private var deletion: LibraryDeletion?
     @State private var opening: UUID?
-    @State private var openError: String?
+    @State private var modifying = false
+    @State private var libraryError: String?
+
+    private var folders: [ProjectFolder] { store.organization.folders }
+    private var busy: Bool { opening != nil || modifying }
 
     var body: some View {
-        NavigationStack {
-            List {
-                if store.needsRecovery {
-                    Section("Project recovery") {
-                        Text("CodeCues could not read the project library. Preserve the unreadable files to reopen it.")
-                        Button("Preserve Files and Reopen Library") { store.recoverProjectLibrary() }
+        NavigationStack(path: $path) {
+            contents(in: nil)
+                .navigationDestination(for: UUID.self) { id in
+                    if let folder = folders.first(where: { $0.id == id }) { contents(in: folder) }
+                }
+        }
+        .accessibilityIdentifier("projectLibrary")
+        .task { await handoff.refreshProjects() }
+        .onChange(of: folders.map(\.id), initial: true) { _, ids in
+            if let current = path.last, !ids.contains(current) { path.removeAll() }
+        }
+        .sheet(item: $nameRequest) { request in
+            LibraryNameForm(request: request) { name in
+                switch request {
+                case .createProject(let folder):
+                    try await handoff.createProject(named: name, in: folder)
+                    nameRequest = nil
+                    openWorkspace()
+                case .renameProject(let id, _):
+                    try await handoff.renameProject(id, to: name)
+                    nameRequest = nil
+                case .createFolder:
+                    let id = try await handoff.createFolder(named: name)
+                    nameRequest = nil
+                    path = [id]
+                case .renameFolder(let id, _):
+                    try await handoff.renameFolder(id, to: name)
+                    nameRequest = nil
+                }
+            }
+        }
+        .sheet(item: $moving) { project in
+            MoveProjectSheet(projectName: project.name, folders: folders,
+                             currentFolder: store.organization.folderID(for: project.id)) { destination in
+                try await handoff.moveProject(project.id, to: destination)
+                moving = nil
+            }
+        }
+        .alert(item: $deletion) { item in
+            Alert(title: Text("Delete “\(item.name)”?"), message: Text(item.message),
+                  primaryButton: .destructive(Text(item.button)) {
+                perform {
+                    switch item {
+                    case .project(let id, _): try await handoff.deleteProject(id)
+                    case .folder(let id, _): try await handoff.deleteFolder(id)
                     }
-                } else if handoff.projects.isEmpty && handoff.enabled && handoff.isRefreshingProjects {
+                }
+            }, secondaryButton: .cancel())
+        }
+        .alert("Project Library", isPresented: Binding(
+            get: { libraryError != nil }, set: { if !$0 { libraryError = nil } }
+        )) { Button("OK", role: .cancel) {} } message: { Text(libraryError ?? "") }
+    }
+
+    private func contents(in folder: ProjectFolder?) -> some View {
+        let grouped = Dictionary(grouping: handoff.projects) { store.organization.folderID(for: $0.id) }
+        let displayed = grouped[folder?.id] ?? []
+        return List {
+            if store.needsRecovery {
+                Section("Project recovery") {
+                    Text("CodeCues could not read the project library. Preserve the unreadable files to reopen it.")
+                    Button("Preserve Files and Reopen Library") { store.recoverProjectLibrary() }
+                }
+            } else {
+                if folder == nil, !folders.isEmpty {
+                    Section("Folders") {
+                        ForEach(folders) { item in folderRow(item, projectCount: grouped[item.id]?.count ?? 0) }
+                    }
+                }
+                if !displayed.isEmpty {
+                    Section(folder == nil && folders.isEmpty ? "Recent projects" : "Projects") {
+                        ForEach(displayed) { projectRow($0) }
+                    }
+                } else if handoff.projects.isEmpty && folders.isEmpty && handoff.enabled && handoff.isRefreshingProjects {
                     ProgressView("Checking for projects…")
-                } else if handoff.projects.isEmpty {
+                } else if folder != nil || folders.isEmpty {
                     Section {
                         ContentUnavailableView {
-                            Label("No projects yet", systemImage: "folder")
+                            Label(folder == nil ? "No projects yet" : "Empty folder", systemImage: "folder")
                         } description: {
-                            Text("Create a project to import tracks and mark cues.")
+                            Text(folder == nil ? "Create a project to import tracks and mark cues." :
+                                    "Create a project here or move one from Projects.")
                         } actions: {
-                            Button("Create Project") { nameRequest = .create }
+                            Button("Create Project") { nameRequest = .createProject(folder?.id) }
                                 .buttonStyle(.borderedProminent)
                         }
                         .listRowBackground(Color.clear)
                     }
-                } else {
-                    Section("Recent projects") {
-                        ForEach(handoff.projects) { project in
-                            projectRow(project)
-                        }
-                    }
-                }
-                if handoff.enabled {
-                    Section("iCloud") {
-                        HStack {
-                            if handoff.isSyncing || handoff.isRefreshingProjects {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "icloud").accessibilityHidden(true)
-                            }
-                            Text(handoff.status)
-                        }
-                        .font(.footnote)
-                        Button("Refresh Projects", systemImage: "arrow.clockwise") {
-                            Task { await handoff.refreshProjects() }
-                        }
-                        .disabled(handoff.isRefreshingProjects)
-                    }
                 }
             }
-            .navigationTitle("Projects")
-            .refreshable { await handoff.refreshProjects() }
-            .toolbar {
+            if handoff.enabled { syncSection }
+        }
+        .navigationTitle(folder?.name ?? "Projects")
+        .refreshable { await handoff.refreshProjects() }
+        .toolbar {
+            if folder == nil {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Settings", systemImage: "gearshape", action: openSettings)
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("New Project") { nameRequest = .create }
-                    .disabled(store.needsRecovery || opening != nil)
+            }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if folder == nil {
+                    Button("New Folder", systemImage: "folder.badge.plus") { nameRequest = .createFolder }
+                        .accessibilityIdentifier("newProjectFolder")
+                        .disabled(store.needsRecovery || busy)
+                } else if let folder {
+                    folderMenu(folder)
                 }
+                Button("New Project") { nameRequest = .createProject(folder?.id) }
+                    .disabled(store.needsRecovery || busy)
             }
         }
-        .accessibilityIdentifier("projectLibrary")
-        .task { await handoff.refreshProjects() }
-        .sheet(item: $nameRequest) { request in
-            ProjectNameForm(request: request) { name in
-                switch request {
-                case .create:
-                    try await handoff.createProject(named: name)
-                    nameRequest = nil
-                    openWorkspace()
-                case .rename(let id, _):
-                    try await handoff.renameProject(id, to: name)
-                    nameRequest = nil
-                }
+    }
+
+    private var syncSection: some View {
+        Section("iCloud") {
+            HStack {
+                if handoff.isSyncing || handoff.isRefreshingProjects { ProgressView().controlSize(.small) }
+                else { Image(systemName: "icloud").accessibilityHidden(true) }
+                Text(handoff.status)
             }
+            .font(.footnote)
+            Button("Refresh Projects", systemImage: "arrow.clockwise") {
+                Task { await handoff.refreshProjects() }
+            }
+            .disabled(handoff.isRefreshingProjects)
         }
-        .alert("Couldn’t open project", isPresented: Binding(
-            get: { openError != nil }, set: { if !$0 { openError = nil } }
-        )) {
-            Button("OK", role: .cancel) {}
-        } message: { Text(openError ?? "") }
+    }
+
+    private func folderRow(_ folder: ProjectFolder, projectCount: Int) -> some View {
+        HStack(spacing: 6) {
+            Button { path = [folder.id] } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "folder.fill").foregroundStyle(CueTheme.accent).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(folder.name).font(.headline)
+                        Text(projectCount == 1 ? "1 project" : "\(projectCount) projects").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary).accessibilityHidden(true)
+                }
+                .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            folderMenu(folder)
+        }
+    }
+
+    private func folderMenu(_ folder: ProjectFolder) -> some View {
+        Menu {
+            Button("Rename Folder", systemImage: "pencil") { nameRequest = .renameFolder(folder.id, folder.name) }
+            Button("Delete Folder…", systemImage: "trash", role: .destructive) { deletion = .folder(folder.id, folder.name) }
+        } label: { Image(systemName: "ellipsis.circle").frame(minWidth: 44, minHeight: 44) }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("Actions for folder " + folder.name)
+        .disabled(busy)
     }
 
     private func projectRow(_ project: HandoffProjectChoice) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 6) {
             Button {
                 opening = project.id
                 Task {
@@ -100,80 +186,116 @@ struct ProjectLibraryView: View {
                     do {
                         try await handoff.openProject(project.id)
                         openWorkspace()
-                    } catch {
-                        openError = error.localizedDescription
-                    }
+                    } catch { libraryError = error.localizedDescription }
                 }
             } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: "folder")
-                        .foregroundStyle(CueTheme.accent)
-                        .accessibilityHidden(true)
+                    Image(systemName: "music.note.list").foregroundStyle(CueTheme.accent).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(project.name).font(.headline)
                         Text(project.updatedAt.formatted(.relative(presentation: .named)))
                             .font(.caption).foregroundStyle(.secondary)
                         let location = project.isLocal
-                            ? (project.isInCloud ? "On this device and iCloud" : "On this device")
-                            : "In iCloud"
+                            ? (project.isInCloud ? "On this device and iCloud" : "On this device") : "In iCloud"
                         Text(location).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
-                    if opening == project.id {
-                        ProgressView().controlSize(.small)
-                    } else if store.activeProjectID == project.id {
+                    if opening == project.id { ProgressView().controlSize(.small) }
+                    else if store.activeProjectID == project.id {
                         Image(systemName: "checkmark").accessibilityLabel("Current project")
                     }
-                }
-                .padding(.vertical, 4)
-                .contentShape(Rectangle())
+                }.padding(.vertical, 4).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(opening != nil)
-            Button {
-                nameRequest = .rename(project.id, project.name)
-            } label: {
-                Image(systemName: "pencil").frame(minWidth: 44, minHeight: 44)
-            }
+            .disabled(busy)
+            Menu {
+                Button("Rename Project", systemImage: "pencil") { nameRequest = .renameProject(project.id, project.name) }
+                Button("Move Project…", systemImage: "folder") { moving = project }
+                Button("Delete Project…", systemImage: "trash", role: .destructive) { deletion = .project(project.id, project.name) }
+            } label: { Image(systemName: "ellipsis.circle").frame(minWidth: 44, minHeight: 44) }
             .buttonStyle(.borderless)
-            .accessibilityLabel("Rename " + project.name)
-            .disabled(opening != nil)
+            .accessibilityLabel("Actions for project " + project.name)
+            .disabled(busy)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button("Delete", systemImage: "trash", role: .destructive) { deletion = .project(project.id, project.name) }
+            Button("Move", systemImage: "folder") { moving = project }.tint(.blue)
+        }
+    }
+
+    private func perform(_ change: @escaping @MainActor () async throws -> Void) {
+        guard !busy else { return }
+        modifying = true
+        Task {
+            defer { modifying = false }
+            do { try await change() }
+            catch { libraryError = error.localizedDescription }
         }
     }
 }
 
-private enum ProjectNameRequest: Identifiable {
-    case create
-    case rename(UUID, String)
+private enum LibraryDeletion: Identifiable {
+    case project(UUID, String), folder(UUID, String)
+
+    var id: UUID {
+        switch self { case .project(let id, _), .folder(let id, _): id }
+    }
+    var name: String {
+        switch self { case .project(_, let name), .folder(_, let name): name }
+    }
+    var button: String {
+        switch self { case .project: "Delete Project"; case .folder: "Delete Folder" }
+    }
+    var message: String {
+        switch self {
+        case .project: "This removes the project from your library, including its tracks and cues. The deletion reaches other devices when iCloud sync is enabled. Original media in Files stays in place."
+        case .folder: "Projects in this folder will move to the top level of Projects."
+        }
+    }
+}
+
+private enum LibraryNameRequest: Identifiable {
+    case createProject(UUID?), renameProject(UUID, String), createFolder, renameFolder(UUID, String)
 
     var id: String {
         switch self {
-        case .create: "new"
-        case .rename(let id, _): id.uuidString
+        case .createProject(let folder): "new-" + (folder?.uuidString ?? "root")
+        case .createFolder: "new-folder"
+        case .renameProject(let id, _), .renameFolder(let id, _): id.uuidString
         }
     }
-
     var initialName: String {
-        if case .rename(_, let name) = self { return name }
-        return ""
+        switch self {
+        case .renameProject(_, let value), .renameFolder(_, let value): value
+        default: ""
+        }
     }
-
     var isNew: Bool {
-        if case .create = self { return true }
-        return false
+        switch self { case .createProject, .createFolder: true; default: false }
+    }
+    var field: String {
+        switch self { case .createFolder, .renameFolder: "Folder name"; default: "Project name" }
+    }
+    var title: String {
+        switch self {
+        case .createProject: "New Project"
+        case .renameProject: "Rename Project"
+        case .createFolder: "New Folder"
+        case .renameFolder: "Rename Folder"
+        }
     }
 }
 
-private struct ProjectNameForm: View {
+private struct LibraryNameForm: View {
     @Environment(\.dismiss) private var dismiss
-    let request: ProjectNameRequest
+    let request: LibraryNameRequest
     let submit: (String) async throws -> Void
     @State private var name: String
     @State private var saving = false
     @State private var errorText: String?
     @FocusState private var focusesName: Bool
 
-    init(request: ProjectNameRequest, submit: @escaping (String) async throws -> Void) {
+    init(request: LibraryNameRequest, submit: @escaping (String) async throws -> Void) {
         self.request = request
         self.submit = submit
         _name = State(initialValue: request.initialName)
@@ -182,25 +304,19 @@ private struct ProjectNameForm: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Project name") {
+                Section(request.field) {
                     TextField("Name", text: $name)
-                        .accessibilityLabel("Project name")
-                        .focused($focusesName)
-                        .submitLabel(.done)
-                        .onSubmit(save)
+                        .accessibilityLabel(request.field).focused($focusesName).submitLabel(.done).onSubmit(save)
                 }
-                if saving { ProgressView(request.isNew ? "Creating project…" : "Renaming project…") }
+                if saving { ProgressView("Saving…") }
                 if let errorText { Text(errorText).foregroundStyle(.red) }
             }
-            .navigationTitle(request.isNew ? "New Project" : "Rename Project")
+            .navigationTitle(request.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }.disabled(saving)
-                }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(saving) }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(request.isNew ? "Create" : "Save", action: save)
-                        .disabled(!canSave)
+                    Button(request.isNew ? "Create" : "Save", action: save).disabled(!canSave)
                 }
             }
         }
@@ -221,5 +337,50 @@ private struct ProjectNameForm: View {
             do { try await submit(value) }
             catch { errorText = error.localizedDescription }
         }
+    }
+}
+
+private struct MoveProjectSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let projectName: String
+    let folders: [ProjectFolder]
+    let currentFolder: UUID?
+    let submit: (UUID?) async throws -> Void
+    @State private var moving = false
+    @State private var errorText: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Move “\(projectName)” to") {
+                    destination("Projects", id: nil)
+                    ForEach(folders) { folder in destination(folder.name, id: folder.id) }
+                }
+                if let errorText { Text(errorText).foregroundStyle(.red) }
+            }
+            .navigationTitle("Move Project")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(moving) } }
+        }
+        .interactiveDismissDisabled(moving)
+    }
+
+    private func destination(_ name: String, id: UUID?) -> some View {
+        Button {
+            moving = true
+            Task {
+                defer { moving = false }
+                do { try await submit(id) }
+                catch { errorText = error.localizedDescription }
+            }
+        } label: {
+            HStack {
+                Label(name, systemImage: id == nil ? "tray.full" : "folder")
+                Spacer()
+                if currentFolder == id { Image(systemName: "checkmark").accessibilityLabel("Current location") }
+            }
+            .contentShape(Rectangle())
+        }
+        .disabled(moving || currentFolder == id)
     }
 }

@@ -148,6 +148,17 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "86F5F91A9B2816429B5B059E";
 		};
+		"44843C4E86B057B589F66BA0" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"name" = "ProjectOrganization.swift";
+			"path" = "App/Services/ProjectOrganization.swift";
+			"sourceTree" = "<group>";
+		};
+		"C81A45E224EA1DD04CD63AB0" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "44843C4E86B057B589F66BA0";
+		};
 		"10EB7F6EB67475E29FADB431" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -454,6 +465,7 @@
 				"E946BFEDE9360E16977F2137",
 				"C929AAACF0236DC43CE5AD31",
 				"86F5F91A9B2816429B5B059E",
+				"44843C4E86B057B589F66BA0",
 				"10EB7F6EB67475E29FADB431",
 				"F402BACB0F0ECE25AED8E9F9",
 				"A79E90A48A35B8D43B97FB23",
@@ -534,6 +546,7 @@
 				"B7E7F9F0FDD6B556C0DF8B03",
 				"FA5E4F5DF7894361E4553C06",
 				"BCC809D17321764C62601852",
+				"C81A45E224EA1DD04CD63AB0",
 				"F3012C52CAE79E83A2501F90",
 				"0DBDA774B04D230DFB383951",
 				"0E37FB034626F474BDA95521",
@@ -612,7 +625,7 @@
 				"ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME" = "AccentColor";
 				"CODE_SIGN_STYLE" = "Automatic";
 				"CODE_SIGN_ENTITLEMENTS" = "App/CueCode.entitlements";
-				"CURRENT_PROJECT_VERSION" = "5";
+				"CURRENT_PROJECT_VERSION" = "6";
 				"DEVELOPMENT_TEAM" = "";
 				"ENABLE_PREVIEWS" = "YES";
 				"GENERATE_INFOPLIST_FILE" = "NO";
@@ -625,7 +638,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				"MARKETING_VERSION" = "0.4.0";
+				"MARKETING_VERSION" = "0.5.0";
 				"PRODUCT_BUNDLE_IDENTIFIER" = "com.wadelightingtools.CueCode";
 				"PRODUCT_NAME" = "$(TARGET_NAME)";
 				"SUPPORTED_PLATFORMS" = "iphoneos iphonesimulator";
@@ -667,7 +680,7 @@
 				"ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME" = "AccentColor";
 				"CODE_SIGN_STYLE" = "Automatic";
 				"CODE_SIGN_ENTITLEMENTS" = "App/CueCode.entitlements";
-				"CURRENT_PROJECT_VERSION" = "5";
+				"CURRENT_PROJECT_VERSION" = "6";
 				"DEVELOPMENT_TEAM" = "";
 				"ENABLE_PREVIEWS" = "YES";
 				"GENERATE_INFOPLIST_FILE" = "NO";
@@ -680,7 +693,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				"MARKETING_VERSION" = "0.4.0";
+				"MARKETING_VERSION" = "0.5.0";
 				"PRODUCT_BUNDLE_IDENTIFIER" = "com.wadelightingtools.CueCode";
 				"PRODUCT_NAME" = "$(TARGET_NAME)";
 				"SUPPORTED_PLATFORMS" = "iphoneos iphonesimulator";
@@ -771,10 +784,22 @@
 			"path" = "ProjectLibrarySyncTests.swift";
 			"sourceTree" = "<group>";
 		};
+		"FD43CC083D2CD0B56949DC49" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "ProjectOrganizationTests.swift";
+			"sourceTree" = "<group>";
+		};
 		"FFC939BE88B5CFBE2F875759" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
 			"path" = "ProjectResumeTests.swift";
+			"sourceTree" = "<group>";
+		};
+		"BE8C38219E753443B664F781" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "ScarlettPlaybackRecoveryTests.swift";
 			"sourceTree" = "<group>";
 		};
 		"B473CD705D4C5F07F7C0B673" = {
@@ -808,7 +833,9 @@
 				"BFA03FEEC22A6F9FA32C0F72",
 				"BF3CD54B265EA7238C5782A8",
 				"148613B82B796B5A5929D2E7",
+				"FD43CC083D2CD0B56949DC49",
 				"FFC939BE88B5CFBE2F875759",
+				"BE8C38219E753443B664F781",
 				"B473CD705D4C5F07F7C0B673",
 				"D311C9438105C8D06ACC8A3E",
 			);
@@ -846,9 +873,17 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "148613B82B796B5A5929D2E7";
 		};
+		"C996FD1B84F91989220D02CB" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "FD43CC083D2CD0B56949DC49";
+		};
 		"3B189C72A0D8C960F401DC14" = {
 			"isa" = "PBXBuildFile";
 			"fileRef" = "FFC939BE88B5CFBE2F875759";
+		};
+		"1AD59515C173E6F26237C58B" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "BE8C38219E753443B664F781";
 		};
 		"B422D9C04EEAC1E3E8CCE3D1" = {
 			"isa" = "PBXBuildFile";
@@ -866,7 +901,9 @@
 				"5E17A1474465084E581F9433",
 				"B45C473367D1382E6F56CDE4",
 				"91195953278B8096A9E94E71",
+				"C996FD1B84F91989220D02CB",
 				"3B189C72A0D8C960F401DC14",
+				"1AD59515C173E6F26237C58B",
 				"B422D9C04EEAC1E3E8CCE3D1",
 			);
 			"runOnlyForDeploymentPostprocessing" = 0;

@@ -4,7 +4,7 @@ Native iPhone and iPad programming workspace by Aaron Wade / WadeLightingTools.
 
 CodeCues is for breaking down tracks, placing programming cues, and playing media with configurable LTC timecode and audio routing. It uses an original interface and implementation inspired by the workflow discussed for CuePoints.
 
-**Version 0.4.0 (5).** The app targets iOS and iPadOS 17 and later. Use Xcode 27.1 or later to build with the Duo layout APIs.
+**Version 0.5.0 (6).** The app targets iOS and iPadOS 17 and later. Use Xcode 27.1 or later to build with the Duo layout APIs.
 
 ## Generator
 
@@ -60,7 +60,9 @@ For a declared LTC stripe, the remaining clean music channel supplies both logic
 
 The engine uses the **active iOS audio route** and its reported channel count. It does not reproduce a desktop application's arbitrary three-device selection or macOS Aggregate Devices. Extra interface channels are muted until assigned. A map requiring more channels than the current output blocks playback; it is not silently downmixed.
 
-Active LTC requires a wired route. Built-in speakers and wireless routes are blocked when an LTC signal is assigned. A route change, interruption, or move out of the foreground pauses playback. Review routing and prepare again after changing the interface.
+Active LTC requires a wired route. CodeCues blocks an LTC feed to built-in speakers or wireless outputs. A USB disconnect, an audio interruption, or moving the app into the background pauses playback at the current frame.
+
+After reconnecting an interface, open **Audio outputs** and check its jack assignments. Tap **Play** once to reactivate audio, prepare for the current route if needed, and continue from the paused frame. If iOS still has the audio session reserved for another app or call, wait until it releases the session and tap **Play** again. The wired-output checks also apply when resuming from an interruption.
 
 ## Programming workspace
 
@@ -75,6 +77,8 @@ Active LTC requires a wired route. Built-in speakers and wireless routes are blo
 - Tap a cue’s tag or row to seek to its exact frame. Tapping a dot in the waveform’s marker lane also seeks to the cue.
 - Swipe left on a cue to reveal **Delete** or swipe right for **Change Tag**. Tap the ellipsis to use the same actions or edit the cue details. Deletion asks for confirmation.
 - Open **Projects** to create a named project, rename one, or switch to another. Import tracks from Files after opening the project they belong to.
+- Create a folder in **Projects** to group shows. Each project can belong to one folder. Move a project back to the top level to remove it from a folder. Deleting a folder returns its projects to the top level.
+- Choose **Delete Project** and confirm the project name to remove its tracks and cues from the library. CodeCues also removes its own project-specific media copies on that device. Original recordings in Files, older shared media, and existing iCloud history are retained. With iCloud handoff enabled on devices running build 6 or later, folder changes and project deletions sync between them.
 - Save locally after each validated edit.
 - Export UTF-8 CSV with proper quoting and spreadsheet-formula protection.
 - A fresh installation starts with an empty library. Existing practice projects and their edits remain available after updating.
@@ -173,7 +177,7 @@ Use the actual iPhone Duo, interface, cabling, and receiving console:
 4. Confirm console lock at 24/25/30 fps and the selected start address.
 5. Check all four pre-roll choices and midnight crossing.
 6. Check play, pause, seek, frame stepping, and end-of-track behavior.
-7. Disconnect/reconnect the interface and trigger an interruption; playback must remain paused until explicitly restarted.
+7. Disconnect and reconnect the wired interface, then tap **Play**. Check that playback resumes from the paused frame with the intended music and LTC assignments. Repeat after an audio interruption and verify the transport stays paused until you tap **Play**.
 8. Check reference video alignment and adaptive layout across Duo poses.
 
 ## Current boundaries

@@ -34,6 +34,8 @@ enum LocalLibraryError: LocalizedError {
 struct LocalProjectLibrary {
     let root: URL
     private var folder: URL { root.appendingPathComponent("Projects", isDirectory: true) }
+    private static let organizationLock = NSLock()
+    private var organizationURL: URL { folder.appendingPathComponent("organization.json") }
     private var selectionURL: URL { folder.appendingPathComponent("selection.json") }
     var legacyProjectURL: URL { root.appendingPathComponent("project.json") }
     private var handoffFolder: URL { root.appendingPathComponent("Handoff", isDirectory: true) }
@@ -76,8 +78,86 @@ struct LocalProjectLibrary {
         var cachedHeaders: Int
     }
 
+    func loadOrganization() throws -> ProjectOrganization {
+        do { return try ProjectOrganization().merging(read(ProjectOrganization.self, from: organizationURL)) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return ProjectOrganization()
+        }
+    }
+
+    private func updateOrganization(_ edit: (inout ProjectOrganization) throws -> Void) throws -> ProjectOrganization {
+        try Self.organizationLock.withLock {
+            let previous = try loadOrganization()
+            var next = previous
+            try edit(&next)
+            if next != previous {
+                try files.createDirectory(at: folder, withIntermediateDirectories: true)
+                try JSONEncoder().encode(next).write(to: organizationURL, options: .atomic)
+                // Only reclaim files once the durable state makes every stale write invisible.
+                reclaim(deleted: next.deletedProjectIDs.subtracting(previous.deletedProjectIDs))
+            }
+            return next
+        }
+    }
+
+    func mergeOrganization(_ incoming: ProjectOrganization) throws -> ProjectOrganization {
+        try updateOrganization { $0 = try $0.merging(incoming) }
+    }
+
+    func createFolder(id: UUID, named name: String) throws -> ProjectOrganization {
+        try updateOrganization { try $0.createFolder(id: id, named: name) }
+    }
+
+    func renameFolder(_ id: UUID, to name: String) throws -> ProjectOrganization {
+        try updateOrganization { try $0.renameFolder(id, to: name) }
+    }
+
+    func deleteFolder(_ id: UUID) throws -> ProjectOrganization {
+        try updateOrganization { $0.deleteFolder(id) }
+    }
+
+    func moveProject(_ id: UUID, to folderID: UUID?) throws -> ProjectOrganization {
+        try updateOrganization { try $0.moveProject(id, to: folderID) }
+    }
+
+    func deleteProject(_ id: UUID) throws -> ProjectOrganization {
+        try updateOrganization { $0.deleteProject(id) }
+    }
+
+    /// Older installs may share root/Media. Only paths owned by this project's UUID
+    /// are eligible. A failed removal is retried from the persisted tombstones on launch.
+    private func reclaim(deleted ids: Set<UUID>) {
+        let canonicalRoot = root.resolvingSymlinksInPath().standardizedFileURL
+        for id in ids {
+            let ownedPaths = [
+                ["Projects", id.uuidString + ".json"],
+                ["Projects", "Headers", id.uuidString + ".json"],
+                ["Handoff", id.uuidString]
+            ]
+            for components in ownedPaths {
+                let path = components.reduce(canonicalRoot) { $0.appendingPathComponent($1) }
+                let parent = path.deletingLastPathComponent().standardizedFileURL
+                guard parent.resolvingSymlinksInPath().standardizedFileURL.path == parent.path else { continue }
+                do { try files.removeItem(at: path) }
+                catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile { continue }
+                catch {
+                    DebugLog.shared.record("project", "deleted_files_cleanup_pending", details: ["projectID": id.uuidString])
+                }
+            }
+        }
+    }
+
+    private func filtered(_ selection: LocalProjectSelection, deleting ids: Set<UUID>) -> LocalProjectSelection {
+        var result = selection
+        if let id = selection.activeID, ids.contains(id) { result.activeID = nil }
+        for id in ids { result.tracks.removeValue(forKey: id.uuidString) }
+        return result
+    }
+
     func load() throws -> Contents {
         try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        let deleted = try loadOrganization().deletedProjectIDs
+        reclaim(deleted: deleted)
         var unreadable = 0
         let selection: LocalProjectSelection
         if files.fileExists(atPath: selectionURL.path) {
@@ -90,6 +170,7 @@ struct LocalProjectLibrary {
         var cachedHeaders = 0
         for url in try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
             guard url.pathExtension == "json", let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { continue }
+            guard !deleted.contains(id) else { continue }
             do {
                 let fingerprint = try? fingerprint(of: url)
                 if let fingerprint, let cached = try? read(CachedHeader.self, from: headerURL(id)),
@@ -116,11 +197,12 @@ struct LocalProjectLibrary {
                 unreadable += 1
             }
         }
-        return Contents(selection: selection, entries: Self.sorted(entries), legacyMediaOwner: owner,
+        return Contents(selection: filtered(selection, deleting: deleted), entries: Self.sorted(entries), legacyMediaOwner: owner,
                         unreadableEntries: unreadable, cachedHeaders: cachedHeaders)
     }
 
     private func migrate(unreadable: inout Int, skipDamagedActive: Bool = false) throws -> LocalProjectSelection {
+        let deleted = try loadOrganization().deletedProjectIDs
         var selection = LocalProjectSelection()
         var activeTrackIDs = Set<UUID>()
         if files.fileExists(atPath: legacyProjectURL.path) {
@@ -132,7 +214,7 @@ struct LocalProjectLibrary {
                 unreadable += 1
                 old = nil
             }
-            if let project = old {
+            if let project = old, !deleted.contains(project.id) {
                 // Build 4 may already have switched away from its original media
                 // owner. Its persisted mapping takes precedence over the active ID.
                 if !files.fileExists(atPath: ownerURL.path) {
@@ -146,7 +228,7 @@ struct LocalProjectLibrary {
         }
         if files.fileExists(atPath: handoffFolder.path) {
             for folder in try files.contentsOfDirectory(at: handoffFolder, includingPropertiesForKeys: nil) {
-                guard let id = UUID(uuidString: folder.lastPathComponent) else { continue }
+                guard let id = UUID(uuidString: folder.lastPathComponent), !deleted.contains(id) else { continue }
                 let source = folder.appendingPathComponent("checkpoint.json")
                 let data: Data
                 do { data = try Data(contentsOf: source) }
@@ -185,6 +267,7 @@ struct LocalProjectLibrary {
     }
 
     func project(_ id: UUID) throws -> ShowProject {
+        guard try !loadOrganization().deletedProjectIDs.contains(id) else { throw ProjectOrganizationError.deletedProject }
         let document = try read(Document.self, from: documentURL(id))
         guard document.version == 1 else { throw LocalLibraryError.unsupportedVersion }
         guard document.entry.id == id, document.project.id == id else { throw LocalLibraryError.damagedProject }
@@ -192,6 +275,13 @@ struct LocalProjectLibrary {
     }
 
     func save(_ project: ShowProject, createdAt: Date, updatedAt: Date = Date()) throws -> LocalProjectEntry {
+        try Self.organizationLock.withLock {
+            try writeDocument(project, createdAt: createdAt, updatedAt: updatedAt)
+        }
+    }
+
+    private func writeDocument(_ project: ShowProject, createdAt: Date, updatedAt: Date) throws -> LocalProjectEntry {
+        guard try !loadOrganization().deletedProjectIDs.contains(project.id) else { throw ProjectOrganizationError.deletedProject }
         _ = try project.validated()
         let destination = documentURL(project.id)
         if files.fileExists(atPath: destination.path) {
@@ -207,8 +297,13 @@ struct LocalProjectLibrary {
         return entry
     }
 
-    func select(_ selection: LocalProjectSelection) throws {
-        try JSONEncoder().encode(selection).write(to: selectionURL, options: .atomic)
+    @discardableResult
+    func select(_ selection: LocalProjectSelection) throws -> LocalProjectSelection {
+        try Self.organizationLock.withLock {
+            let safe = try filtered(selection, deleting: loadOrganization().deletedProjectIDs)
+            try JSONEncoder().encode(safe).write(to: selectionURL, options: .atomic)
+            return safe
+        }
     }
 
     func discardNewDocument(_ expected: ShowProject) throws {

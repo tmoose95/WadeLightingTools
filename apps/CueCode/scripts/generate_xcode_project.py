@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate CueCode's dependency-free Xcode project from the source tree.
+"""Generate CodeCues’ dependency-free Xcode project from the source tree.
 
 Run from any directory with Python 3. This does not build the iOS app or invoke
 signing. App/Core Swift files, the LTC C source, and the asset catalog are found
@@ -73,8 +73,8 @@ def main() -> None:
     }
     if forbidden.intersection(info):
         raise SystemExit("Info.plist contains permissions or behavior outside this app target's scope.")
-    if info.get("CFBundleDisplayName") != "CueCode":
-        raise SystemExit("Unexpected app display name.")
+    if any(info.get(key) != "CodeCues" for key in ("CFBundleDisplayName", "CFBundleName")):
+        raise SystemExit("Expected CodeCues as the app display and bundle name.")
 
     objects: dict[str, dict[str, object]] = {}
 

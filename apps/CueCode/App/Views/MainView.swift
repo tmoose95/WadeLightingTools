@@ -180,7 +180,7 @@ struct MainView: View {
         } message: {
             Text("This removes the track and its cue list from this project. Your original imported file stays in Files.")
         }
-        .alert("CueCode", isPresented: Binding(
+        .alert("CodeCues", isPresented: Binding(
             get: { store.errorMessage != nil || playback.errorMessage != nil },
             set: { if !$0 { store.errorMessage = nil; playback.errorMessage = nil } }
         )) {
@@ -221,7 +221,7 @@ struct MainView: View {
                                 exportCSV()
                             }
                             Button("Settings", systemImage: "gearshape") { showsSettings = true }
-                            Button("About CueCode", systemImage: "info.circle") {
+                            Button("About CodeCues", systemImage: "info.circle") {
                                 showsAbout = true
                             }
                         } label: {
@@ -302,7 +302,7 @@ struct AboutView: View {
         NavigationStack {
             List {
                 Section {
-                    Label("CueCode", systemImage: "waveform.path")
+                    Label("CodeCues", systemImage: "waveform.path")
                         .font(.largeTitle.bold()).foregroundStyle(CueTheme.accent)
                     Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2")")
                         .font(.caption).foregroundStyle(.secondary)
@@ -313,7 +313,7 @@ struct AboutView: View {
                 }
                 Section("Timing") {
                     Text("Import detects recorded LTC and patches music and timecode to their source sides. Confirmed 24, 25, and 30 fps non-drop clocks set the timeline start. Track Settings lets you adjust the source, start, rate, and up to three seconds of generated pre-roll.")
-                    Text("Playback pauses when CueCode leaves the foreground.")
+                    Text("Playback pauses when CodeCues leaves the foreground.")
                 }
                 Section("Outputs") {
                     Text("Assign each available channel to track audio left, right, mono, LTC, or mute. Generated LTC and music use one audio timeline. An interface change pauses playback.")

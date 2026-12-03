@@ -22,7 +22,7 @@ enum LocalLibraryError: LocalizedError {
         case .emptyName: return "Enter a project name."
         case .noSelection: return "Create or open a project first."
         case .busy: return "Finish the current import or editor before changing projects."
-        case .unsupportedVersion: return "This project library was created with a newer version of CueCode."
+        case .unsupportedVersion: return "This project library was created with a newer version of CodeCues."
         case .damagedProject: return "This saved project could not be opened. Its files have been preserved."
         case .createdButNotOpened: return "The new project was saved. Open it from Projects to continue."
         }

@@ -15,7 +15,7 @@ struct ProjectLibraryView: View {
             List {
                 if store.needsRecovery {
                     Section("Project recovery") {
-                        Text("CueCode could not read the project library. Preserve the unreadable files to reopen it.")
+                        Text("CodeCues could not read the project library. Preserve the unreadable files to reopen it.")
                         Button("Preserve Files and Reopen Library") { store.recoverProjectLibrary() }
                     }
                 } else if handoff.projects.isEmpty && handoff.enabled && handoff.isRefreshingProjects {

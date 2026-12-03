@@ -1,8 +1,8 @@
-# CueCode
+# CodeCues
 
 Native iPhone and iPad programming workspace by Aaron Wade / WadeLightingTools.
 
-CueCode is for breaking down tracks, placing programming cues, and playing media with configurable LTC timecode and audio routing. It uses an original interface and implementation inspired by the workflow discussed for CuePoints.
+CodeCues is for breaking down tracks, placing programming cues, and playing media with configurable LTC timecode and audio routing. It uses an original interface and implementation inspired by the workflow discussed for CuePoints.
 
 **Version 0.4.0 (5).** The app targets iOS and iPadOS 17 and later. Use Xcode 27.1 or later to build with the Duo layout APIs.
 
@@ -20,7 +20,7 @@ Use the **Generator ON/OFF** switch in the workspace. It pauses playback and app
 
 Selecting a recorded LTC channel excludes that channel from the music mix, even when you turn the generator back on. Selecting **No Timecode** preserves the current generator setting.
 
-On import, CueCode checks each source channel for consecutive recorded LTC frames. A left-hand stripe is assigned to output 1 and a right-hand stripe to output 2. The generator switches off and the other channel carries the music. For a confirmed 24, 25, or 30 fps non-drop clock, the app also sets the frame rate and calculates the timecode of media frame zero. Review or change the values in **Track & TC** and the jack assignments in **Audio outputs**. Import analysis runs once per new track.
+On import, CodeCues checks each source channel for consecutive recorded LTC frames. A left-hand stripe is assigned to output 1 and a right-hand stripe to output 2. The generator switches off and the other channel carries the music. For a confirmed 24, 25, or 30 fps non-drop clock, the app also sets the frame rate and calculates the timecode of media frame zero. Review or change the values in **Track & TC** and the jack assignments in **Audio outputs**. Import analysis runs once per new track.
 
 If the recorded clock jumps between sections or its rate is unsupported, the import result flags the clock for review. The LTC output passes through the recorded addresses. The cue list and CSV use a single editable start and frame rate for the whole track. Tapping a cue seeks to its media frame even across a timecode jump.
 
@@ -85,19 +85,19 @@ There are no console command, OSC firing, GO, show-calling, or show-operation fe
 
 Open the workspace’s **…** menu, choose **Settings**, then tap **Save Debug Report**. In Files, select **iCloud Drive → Documents → ChatGPT → CueCode**. The first save creates a JSON file and links it to this installation. Leave **Automatically update report** enabled to update that same file after each group of events. Settings shows the linked filename and the time of the last successful write.
 
-The report contains a timestamped event history across launches and a snapshot of the selected track, timecode, channel assignments, levels, route and transport. Events include media import, waveform analysis, cue edits, playback, seeking, audio interruptions and errors. When iOS provides a crash or hang diagnostic on a later launch, CueCode records its reporting interval and call stack. Media bytes, project names and cue text stay out of the report.
+The report contains a timestamped event history across launches and a snapshot of the selected track, timecode, channel assignments, levels, route and transport. Events include media import, waveform analysis, cue edits, playback, seeking, audio interruptions and errors. When iOS provides a crash or hang diagnostic on a later launch, CodeCues records its reporting interval and call stack. Media bytes, project names and cue text stay out of the report.
 
-Sync events identify what triggered a check and how long CueCode spent discovering projects, applying changes, or preparing media. The elapsed times describe work seen by that device. A report cannot measure how long Apple held a change before notifying the device.
+Sync events identify what triggered a check and how long CodeCues spent discovering projects, applying changes, or preparing media. The elapsed times describe work seen by that device. A report cannot measure how long Apple held a change before notifying the device.
 
-If the destination is temporarily unavailable, CueCode keeps its on-device event journal. Reopen the app to resume updating the linked file. **Change Folder** reconnects the report if the folder permission changes.
+If the destination is temporarily unavailable, CodeCues keeps its on-device event journal. Reopen the app to resume updating the linked file. **Change Folder** reconnects the report if the folder permission changes.
 
 ## Pick up a project on another device
 
 Open **Settings → iCloud handoff** and enable **Sync projects with iCloud** on each device. Use the same Apple Account with iCloud Drive enabled. This opt-in sync includes imported media, track settings, cue edits and tags. Each device keeps its own debug-report folder authorization.
 
-Pause on the first device to save your position. Opening CueCode on the other device starts a refresh when sync is enabled. In **Projects**, select the show you want to work on. CueCode checks for its latest changes and opens the track paused at the saved frame. Newly downloaded recordings become available for playback after verification. Output routing is checked against the hardware attached to the receiving device.
+Pause on the first device to save your position. Opening CodeCues on the other device starts a refresh when sync is enabled. In **Projects**, select the show you want to work on. CodeCues checks for its latest changes and opens the track paused at the saved frame. Newly downloaded recordings become available for playback after verification. Output routing is checked against the hardware attached to the receiving device.
 
-You can keep editing offline. When iCloud is available, CueCode merges edits. If both devices changed the same field, open the conflict in Settings to review and choose a value. Allow iCloud time to upload and download large recordings.
+You can keep editing offline. When iCloud is available, CodeCues merges edits. If both devices changed the same field, open the conflict in Settings to review and choose a value. Allow iCloud time to upload and download large recordings.
 
 ## Audio implementation
 

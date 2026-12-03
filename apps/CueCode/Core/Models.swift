@@ -233,7 +233,7 @@ public enum ProjectValidationError: Error, LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .unsupportedSchema(let version):
-            return "Project format version \(version) is not supported by this version of CueCode."
+            return "Project format version \(version) is not supported by this version of CodeCues."
         case .duplicateIdentifier:
             return "The project contains duplicate identifiers."
         case .invalidDuration(let track):

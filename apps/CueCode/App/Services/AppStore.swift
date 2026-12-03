@@ -65,7 +65,7 @@ final class AppStore: ObservableObject {
         } catch {
             canPersist = false
             needsRecovery = true
-            errorMessage = "CueCode could not open the project library. Its files have been preserved. " + error.localizedDescription
+            errorMessage = "CodeCues could not open the project library. Its files have been preserved. " + error.localizedDescription
             DebugLog.shared.record("project", "open_failed", details: diagnosticErrorFields(error))
         }
     }
@@ -80,7 +80,7 @@ final class AppStore: ObservableObject {
             assign(selected, trackID: savedSelection.tracks[id.uuidString])
         }
         if contents.unreadableEntries > 0 {
-            errorMessage = "CueCode preserved \(contents.unreadableEntries) unreadable project file(s). Other projects remain available."
+            errorMessage = "CodeCues preserved \(contents.unreadableEntries) unreadable project file(s). Other projects remain available."
         }
     }
 
@@ -420,7 +420,7 @@ final class AppStore: ObservableObject {
                 if measured.ltcChannels.count > 1 {
                     notice = "Both channels contain timecode. Choose the source below, then assign its jack in Audio outputs. Both outputs start muted."
                 } else if !measured.ltcChannels.isEmpty && clock == nil {
-                    notice = "CueCode found recorded LTC but could not confirm one continuous clock for this file. The output follows the recording, including any address jumps. Cue labels use the start and frame rate below."
+                    notice = "CodeCues found recorded LTC but could not confirm one continuous clock for this file. The output follows the recording, including any address jumps. Cue labels use the start and frame rate below."
                 }
                 DebugLog.shared.record("project", "import_audio_analyzed", details: [
                     "sourceChannels": String(measured.channelCount),
@@ -502,7 +502,7 @@ final class AppStore: ObservableObject {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
         let safeName = String(project.name.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }.prefix(80))
         let basename = safeName.isEmpty ? "project" : safeName
-        let filename = "CueCode-\(basename)-\(UUID().uuidString.prefix(8)).csv"
+        let filename = "CodeCues-\(basename)-\(UUID().uuidString.prefix(8)).csv"
         let url = directory.appendingPathComponent(filename)
         try Data(CueCSV.export(project: project).utf8).write(to: url, options: .atomic)
         return url

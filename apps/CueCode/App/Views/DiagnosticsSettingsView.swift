@@ -90,7 +90,7 @@ struct DiagnosticsSettingsView: View {
                 Button("Sync to This Account") { handoff.useCurrentAccount() }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("CueCode will sync this project and its media to the account now signed in on this device.")
+                Text("CodeCues will sync this project and its media to the account now signed in on this device.")
             }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }

@@ -88,10 +88,17 @@ struct DebugReport: Codable, Sendable {
         )
     }
 
+    private static let filenamePrefix = "CodeCues-Debug-"
+
+    static func acceptsLinkedFilename(_ name: String) -> Bool {
+        (name.hasPrefix(filenamePrefix) || name.hasPrefix("CueCode-Debug-")) &&
+            name.hasSuffix(".json") && !name.contains("/") && !name.contains("\\")
+    }
+
     /// The caller holds the selected directory's security scope throughout the write.
     func write(to directory: URL, now: Date = Date()) throws -> URL {
         let stamp = now.ISO8601Format().replacingOccurrences(of: ":", with: "-")
-        let file = directory.appendingPathComponent("CueCode-Debug-\(stamp)-\(UUID().uuidString).json")
+        let file = directory.appendingPathComponent("\(Self.filenamePrefix)\(stamp)-\(UUID().uuidString).json")
         try replace(at: file)
         return file
     }

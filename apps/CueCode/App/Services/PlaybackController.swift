@@ -12,6 +12,7 @@ final class PlaybackController: ObservableObject {
     @Published private(set) var isPlaying = false
     @Published private(set) var isPreparing = false
     @Published private(set) var isPrepared = false
+    @Published private(set) var isAwaitingDownload = false
     @Published private(set) var preparationProgress = 0.0
     @Published private(set) var routeName = "System output"
     @Published private(set) var outputChannelCount = 2
@@ -69,7 +70,9 @@ final class PlaybackController: ObservableObject {
         if let url = preparedAudio?.url { try? FileManager.default.removeItem(at: url) }
     }
 
-    func load(track newTrack: ShowTrack, url: URL?) {
+    func load(track newTrack: ShowTrack, url: URL?, awaitingDownload: Bool = false) {
+        let pending = awaitingDownload && url == nil
+        let sameTrack = track?.id == newTrack.id
         let sameMedia = track?.id == newTrack.id && sourceURL == url
         let sameConfiguration = sameMedia
             && track?.rate == newTrack.rate
@@ -77,13 +80,20 @@ final class PlaybackController: ObservableObject {
             && track?.timecodeStartFrames == newTrack.timecodeStartFrames
             && track?.effectivePreRollFrames == newTrack.effectivePreRollFrames
             && track?.audioRouting == newTrack.audioRouting
-        if sameConfiguration, preparedFile != nil || isPreparing {
+        if sameConfiguration, preparedFile != nil || isPreparing || (isAwaitingDownload && pending) {
             track = newTrack
             return
         }
         let previousFrame = currentFrame()
         let savedPosition: Int64
-        if sameMedia, previousFrame > 0, let previousRate = track?.rate {
+        if sameTrack, isAwaitingDownload, let previousRate = track?.rate {
+            if previousFrame < 0 {
+                let secondsBeforeMusic = Double(previousFrame.magnitude) / previousRate.framesPerSecond
+                savedPosition = -newTrack.rate.frames(forSeconds: secondsBeforeMusic)
+            } else {
+                savedPosition = newTrack.rate.frames(forSeconds: previousRate.seconds(forFrames: previousFrame))
+            }
+        } else if sameMedia, previousFrame > 0, let previousRate = track?.rate {
             // Keep the same musical position when the programmer changes fps.
             savedPosition = newTrack.rate.frames(forSeconds: previousRate.seconds(forFrames: previousFrame))
         } else {
@@ -95,6 +105,7 @@ final class PlaybackController: ObservableObject {
         track = newTrack
         scrubStartFrame = nil
         sourceURL = url
+        isAwaitingDownload = pending
         positionFrame = min(newTrack.durationFrames, max(newTrack.firstPlayableFrame, savedPosition))
         errorMessage = nil
         if newTrack.isVideo, let url {
@@ -109,11 +120,28 @@ final class PlaybackController: ObservableObject {
             "durationFrames": String(newTrack.durationFrames), "fps": String(newTrack.rate.nominalFPS)
         ])
         guard let url else {
+            if pending {
+                record("waiting_for_cloud_media")
+                return
+            }
             record("media_unavailable")
             errorMessage = "The media file is unavailable. Import it again to prepare this track."
             return
         }
         prepare(track: newTrack, url: url)
+    }
+
+    func unload() {
+        guard track != nil else { return }
+        pauseTransport()
+        invalidatePreparedAudio()
+        player.replaceCurrentItem(with: nil)
+        track = nil
+        sourceURL = nil
+        scrubStartFrame = nil
+        positionFrame = 0
+        isAwaitingDownload = false
+        errorMessage = nil
     }
 
     /// Reads actual hardware. A route change never starts audio or silently
@@ -142,6 +170,7 @@ final class PlaybackController: ObservableObject {
     }
 
     func toggle() {
+        guard !isAwaitingDownload else { return }
         if isPlaying {
             pause()
             return

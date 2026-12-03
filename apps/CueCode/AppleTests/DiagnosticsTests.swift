@@ -24,6 +24,38 @@ final class DiagnosticsTests: XCTestCase {
         return store
     }
 
+    @MainActor
+    func testDebugReportIncludesSyncTimingsWithoutProjectNameOrPath() async throws {
+        let name = "Private rehearsal \(UUID().uuidString)"
+        let root = try XCTUnwrap(directory)
+        let replica = root.appendingPathComponent("Private replica")
+        try FileManager.default.createDirectory(at: replica, withIntermediateDirectories: true)
+        let store = AppStore(projectDirectory: root.appendingPathComponent("Phone"))
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let sync = ProjectHandoffSync(defaults: defaults, transport: ICloudProjectTransport(localReplica: replica, defaults: defaults))
+        let player = PlaybackController()
+        defer {
+            sync.setEnabled(false)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        sync.attach(store: store, playback: player)
+        try await sync.createProject(named: name)
+        let started = Date()
+        sync.setEnabled(true)
+        try await sync.synchronize()
+        let events = try await DebugLog.shared.events().filter { $0.category == "sync" && $0.timestamp >= started }
+        let timing = try XCTUnwrap(events.first { $0.action == "manifest_applied" })
+        XCTAssertNotNil(Int(try XCTUnwrap(timing.details["elapsedMilliseconds"])))
+        XCTAssertNotNil(timing.details["trigger"])
+        let report = DebugReport.capture(store: store, playback: player, events: events)
+        let bytes = try JSONEncoder().encode(report)
+        let json = String(decoding: bytes, as: UTF8.self)
+        XCTAssertFalse(json.contains(name))
+        XCTAssertFalse(json.contains(root.lastPathComponent))
+        XCTAssertFalse(json.contains(replica.lastPathComponent))
+    }
+
     private func json(at url: URL) throws -> [String: Any] {
         let data = try Data(contentsOf: url)
         return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])

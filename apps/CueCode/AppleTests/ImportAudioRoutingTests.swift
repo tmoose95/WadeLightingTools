@@ -58,6 +58,7 @@ final class ImportAudioRoutingTests: XCTestCase {
     func testImportedStripeOnEitherSideSetsClockAndPatchAndPersistsUserOverride() async throws {
         let project = directory.appendingPathComponent("project")
         let store = AppStore(projectDirectory: project)
+        try store.createProject(named: "Routing fixture")
         let start = try Timecode.parse("23:59:59:22", rate: .fps25)
         let ltc = stripe(start: start)
         let song = music
@@ -88,6 +89,7 @@ final class ImportAudioRoutingTests: XCTestCase {
     @MainActor
     func testImportedLTCWithAClockJumpRoutesTheStripeAndReturnsAnInlineNotice() async throws {
         let store = AppStore(projectDirectory: directory.appendingPathComponent("project"))
+        try store.createProject(named: "Routing fixture")
         let first = stripe(start: 25 * 3_600)
         let second = stripe(start: 25 * 7_200)
         let discontinuous = Array(first.prefix(sampleRate)) + Array(second.prefix(sampleRate))
@@ -106,11 +108,12 @@ final class ImportAudioRoutingTests: XCTestCase {
     @MainActor
     func testMusicWithoutLTCRetainsStereoOrSingleActiveJackAndMonoFeedsBoth() async throws {
         let store = AppStore(projectDirectory: directory.appendingPathComponent("project"))
+        try store.createProject(named: "Routing fixture")
         let audio = music
         let quiet = [Float](repeating: 0, count: frames)
         let fixtures: [([[Float]], [OutputSignal])] = [
             ([audio, audio], [.audioLeft, .audioRight]), ([audio, quiet], [.audioLeft, .mute]),
-            ([quiet, audio], [.mute, .audioRight]), ([audio], [.audioMono, .audioMono])
+            ([quiet, audio], [.mute, .audioRight]), ([audio], [.audioLeft, .audioRight])
         ]
         for (channels, expected) in fixtures {
             let url = try media(channels)
@@ -133,6 +136,7 @@ final class ImportAudioRoutingTests: XCTestCase {
     @MainActor
     func testAllLTCSourcesHaveNoMusicWaveformOrMusicOutput() async throws {
         let store = AppStore(projectDirectory: directory.appendingPathComponent("project"))
+        try store.createProject(named: "Routing fixture")
         let ltc = stripe(start: 25 * 3_600)
         for channels in [[ltc], [ltc, stripe(start: 25 * 7_200)]] {
             let url = try media(channels)

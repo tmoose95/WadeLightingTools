@@ -13,9 +13,20 @@ struct ImportedTrack: Identifiable {
 @MainActor
 final class AppStore: ObservableObject {
     @Published private(set) var project: ShowProject
+    @Published private(set) var projects: [LocalProjectEntry] = []
+    @Published private(set) var activeProjectID: UUID?
+    var hasActiveProject: Bool { activeProjectID != nil }
     @Published var selectedTrackID: UUID? {
         didSet {
             guard selectedTrackID != oldValue else { return }
+            if !switching, let id = activeProjectID, project.id == id {
+                var selection = savedSelection
+                selection.tracks[id.uuidString] = selectedTrackID
+                do {
+                    try library.select(selection)
+                    savedSelection = selection
+                } catch { errorMessage = error.localizedDescription }
+            }
             DebugLog.shared.record("project", "track_selected", details: ["trackID": selectedTrackID?.uuidString ?? "none"])
         }
     }
@@ -30,7 +41,9 @@ final class AppStore: ObservableObject {
     let directoryURL: URL
     private var legacyMediaProjectID: UUID?
     private var mediaDirectoryURL: URL { mediaDirectory(for: project.id) }
-    private let projectURL: URL
+    private let library: LocalProjectLibrary
+    private var savedSelection = LocalProjectSelection()
+    private var switching = false
     private var canPersist = true
 
     var selectedTrack: ShowTrack? {
@@ -43,45 +56,114 @@ final class AppStore: ObservableObject {
             ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
                 .appendingPathComponent("Library/Application Support", isDirectory: true)
         directoryURL = projectDirectory ?? support.appendingPathComponent("CueCode", isDirectory: true)
-        projectURL = directoryURL.appendingPathComponent("project.json")
-        project = ShowProject.demo()
-        selectedTrackID = project.tracks.first?.id
-        let ownerURL = directoryURL.appendingPathComponent("Handoff/legacy-media-owner.json")
-        if let data = try? Data(contentsOf: ownerURL) {
-            legacyMediaProjectID = try? JSONDecoder().decode(UUID.self, from: data)
-        }
-
+        library = LocalProjectLibrary(root: directoryURL)
+        // Existing view and render APIs use a nonoptional project. This empty
+        // value is never persisted or checkpointed until the user creates one.
+        project = ShowProject(name: "", tracks: [])
         do {
-            try manager.createDirectory(at: directoryURL, withIntermediateDirectories: true)
-            if manager.fileExists(atPath: projectURL.path) {
-                do {
-                    let data = try Data(contentsOf: projectURL)
-                    project = try JSONDecoder().decode(ShowProject.self, from: data).validated()
-                    selectedTrackID = project.tracks.first?.id
-                    DebugLog.shared.record("project", "opened", details: ["tracks": String(project.tracks.count)])
-                } catch {
-                    DebugLog.shared.record("project", "open_failed", details: diagnosticErrorFields(error))
-                    // Do not overwrite a damaged or newer-format project with demo data.
-                    canPersist = false
-                    needsRecovery = true
-                    errorMessage = "CueCode could not open the saved project. The original file is unchanged. "
-                        + "Use Recover Practice Project to preserve a recovery copy and start again. "
-                        + error.localizedDescription
-                }
-            } else {
-                try manager.createDirectory(at: mediaDirectoryURL, withIntermediateDirectories: true)
-                try installPracticeMedia()
-                try write(project)
-                DebugLog.shared.record("project", "practice_project_created")
-            }
-            try manager.createDirectory(at: mediaDirectoryURL, withIntermediateDirectories: true)
+            try loadLibrary()
         } catch {
-            DebugLog.shared.record("project", "initialization_failed", details: diagnosticErrorFields(error))
             canPersist = false
             needsRecovery = true
-            errorMessage = "CueCode could not prepare its local files. Your saved project has not been changed. "
-                + error.localizedDescription
+            errorMessage = "CueCode could not open the project library. Its files have been preserved. " + error.localizedDescription
+            DebugLog.shared.record("project", "open_failed", details: diagnosticErrorFields(error))
         }
+    }
+
+    private func loadLibrary() throws {
+        let contents = try library.load()
+        projects = contents.entries
+        savedSelection = contents.selection
+        legacyMediaProjectID = contents.legacyMediaOwner
+        if let id = savedSelection.activeID {
+            let selected = try library.project(id)
+            assign(selected, trackID: savedSelection.tracks[id.uuidString])
+        }
+        if contents.unreadableEntries > 0 {
+            errorMessage = "CueCode preserved \(contents.unreadableEntries) unreadable project file(s). Other projects remain available."
+        }
+    }
+
+    func localProject(_ id: UUID) throws -> ShowProject {
+        if id == activeProjectID { return project }
+        return try library.project(id)
+    }
+
+    func savedTrackID(for projectID: UUID) -> UUID? {
+        savedSelection.tracks[projectID.uuidString]
+    }
+
+    func cacheProject(_ candidate: ShowProject) throws {
+        guard canPersist else { throw HandoffStoreError.recoveryRequired }
+        try candidate.validated()
+        guard !projects.contains(where: { $0.id == candidate.id }) else { return }
+        try write(candidate)
+    }
+
+    @discardableResult
+    func createProject(named name: String) throws -> UUID {
+        try requireSwitch()
+        let trimmed = try Self.projectName(name)
+        let next = ShowProject(name: trimmed)
+        let entry = try library.save(next, createdAt: Date())
+        do { try open(next, selection: nil) }
+        catch {
+            // This call created the empty document and has not published it.
+            // A failed selection must not turn the next Create tap into a duplicate.
+            do { try library.discardNewDocument(next) }
+            catch {
+                projects = LocalProjectLibrary.sorted(projects + [entry])
+                throw LocalLibraryError.createdButNotOpened
+            }
+            throw error
+        }
+        projects = LocalProjectLibrary.sorted(projects + [entry])
+        return next.id
+    }
+
+    func openProject(_ id: UUID) throws {
+        try requireSwitch()
+        let next = try localProject(id)
+        try open(next, selection: savedSelection.tracks[id.uuidString])
+    }
+
+    func renameProject(_ id: UUID, to name: String) throws {
+        guard canPersist else { throw HandoffStoreError.recoveryRequired }
+        var next = try localProject(id)
+        next.name = try Self.projectName(name)
+        try write(next)
+        if activeProjectID == id { project = next }
+        DebugLog.shared.record("project", "project_renamed")
+    }
+
+    private static func projectName(_ name: String) throws -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw LocalLibraryError.emptyName }
+        return trimmed
+    }
+
+    private func requireSwitch() throws {
+        guard canPersist else { throw HandoffStoreError.recoveryRequired }
+        guard !isImporting, !isEditingProject else { throw LocalLibraryError.busy }
+    }
+
+    private func open(_ next: ShowProject, selection: UUID?) throws {
+        let requested = next.tracks.first(where: { $0.id == selection })?.id
+        let trackID = requested ?? next.tracks.first?.id
+        var pointer = savedSelection
+        pointer.activeID = next.id
+        pointer.tracks[next.id.uuidString] = requested
+        try library.select(pointer)
+        savedSelection = pointer
+        assign(next, trackID: trackID)
+    }
+
+    private func assign(_ next: ShowProject, trackID: UUID?) {
+        switching = true
+        project = next
+        activeProjectID = next.id
+        selectedTrackID = next.tracks.first(where: { $0.id == trackID })?.id ?? next.tracks.first?.id
+        switching = false
     }
 
     func selectTrack(_ id: UUID) {
@@ -95,39 +177,31 @@ final class AppStore: ObservableObject {
         guard canPersist else { throw HandoffStoreError.recoveryRequired }
         let handoff = directoryURL.appendingPathComponent("Handoff", isDirectory: true)
         try FileManager.default.createDirectory(at: handoff, withIntermediateDirectories: true)
-        let owner = handoff.appendingPathComponent("legacy-media-owner.json")
-        if FileManager.default.fileExists(atPath: owner.path) {
-            legacyMediaProjectID = try JSONDecoder().decode(UUID.self, from: Data(contentsOf: owner))
-        } else {
-            try JSONEncoder().encode(project.id).write(to: owner, options: .atomic)
-            legacyMediaProjectID = project.id
-        }
     }
 
     func mediaDirectory(for id: UUID) -> URL {
-        if id == (legacyMediaProjectID ?? project.id) {
+        if id == legacyMediaProjectID {
             return directoryURL.appendingPathComponent("Media", isDirectory: true)
         }
         return directoryURL.appendingPathComponent("Handoff/\(id.uuidString)/Media", isDirectory: true)
     }
 
-    /// The incoming aggregate is published to observers only after every referenced
-    /// file is locally readable and the new project has been written atomically.
-    func activateHandoff(_ candidate: ShowProject, selection: UUID?) throws {
-        guard canPersist, !isImporting else { throw HandoffStoreError.recoveryRequired }
+    /// Metadata-first handoff can display track lists and cues while the
+    /// transport downloads the selected asset into its project-scoped folder.
+    func activateHandoff(_ candidate: ShowProject, selection: UUID?, allowPendingMedia: Bool = false) throws {
+        try requireSwitch()
         try candidate.validated()
         let media = mediaDirectory(for: candidate.id)
-        for name in Set(candidate.tracks.compactMap(\.mediaFilename)) {
-            guard FileManager.default.isReadableFile(atPath: media.appendingPathComponent(name).path) else {
-                throw HandoffStoreError.mediaUnavailable
+        if !allowPendingMedia {
+            for name in Set(candidate.tracks.compactMap(\.mediaFilename)) {
+                guard FileManager.default.isReadableFile(atPath: media.appendingPathComponent(name).path) else {
+                    throw HandoffStoreError.mediaUnavailable
+                }
             }
         }
         try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
-        if candidate != project {
-            try write(candidate)
-            project = candidate
-        }
-        selectedTrackID = candidate.tracks.first(where: { $0.id == selection })?.id ?? candidate.tracks.first?.id
+        if activeProjectID != candidate.id || candidate != project { try write(candidate) }
+        try open(candidate, selection: selection)
     }
 
     enum HandoffStoreError: LocalizedError {
@@ -159,8 +233,34 @@ final class AppStore: ObservableObject {
     }
 
     @discardableResult
-    func addCue(tag: CueTag, frame: Int64) -> Cue? {
-        guard let trackIndex = selectedTrackIndex else { return nil }
+    func createTag(named name: String, icon: CueTagIcon, color: CueTagColor) throws -> CueTag {
+        var candidate = project
+        let tag = try candidate.createTag(named: name, icon: icon, color: color)
+        try saveTag(tag, in: candidate, action: "tag_created")
+        return tag
+    }
+
+    @discardableResult
+    func updateTag(id: String, name: String, icon: CueTagIcon, color: CueTagColor) throws -> CueTag {
+        var candidate = project
+        let tag = try candidate.updateTag(id: id, name: name, icon: icon, color: color)
+        try saveTag(tag, in: candidate, action: "tag_edited")
+        return tag
+    }
+
+    private func saveTag(_ tag: CueTag, in candidate: ShowProject, action: String) throws {
+        guard canPersist else { throw HandoffStoreError.recoveryRequired }
+        guard activeProjectID == candidate.id else { throw LocalLibraryError.noSelection }
+        guard candidate != project else { return }
+        try write(candidate)
+        project = candidate
+        DebugLog.shared.record("project", action, details: ["tagID": tag.id])
+    }
+
+    @discardableResult
+    func addCue(tag supplied: CueTag, frame: Int64) -> Cue? {
+        guard let trackIndex = selectedTrackIndex,
+              let tag = project.availableTags.first(where: { $0.id == supplied.id }) else { return nil }
         var candidate = project
         let track = candidate.tracks[trackIndex]
         let existingIntegers = track.cues.compactMap { Int($0.number) }
@@ -213,11 +313,9 @@ final class AppStore: ObservableObject {
     }
 
     func renameProject(_ name: String) {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        var candidate = project
-        candidate.name = trimmed
-        _ = commit(candidate, action: "project_renamed")
+        guard let id = activeProjectID else { return }
+        do { try renameProject(id, to: name) }
+        catch { errorMessage = error.localizedDescription }
     }
 
     func deleteTrack(_ id: UUID) {
@@ -253,6 +351,10 @@ final class AppStore: ObservableObject {
             reportReadOnly(action: "import")
             return nil
         }
+        guard hasActiveProject else {
+            errorMessage = LocalLibraryError.noSelection.localizedDescription
+            return nil
+        }
         isImporting = true
         DebugLog.shared.record("project", "import_started")
         defer { isImporting = false }
@@ -276,6 +378,7 @@ final class AppStore: ObservableObject {
             } && originalExtension.count <= 12 && !originalExtension.isEmpty
                 ? originalExtension : "media"
             let filename = UUID().uuidString + "." + safeExtension
+            try FileManager.default.createDirectory(at: mediaDirectoryURL, withIntermediateDirectories: true)
             let destination = mediaDirectoryURL.appendingPathComponent(filename)
             copiedURL = destination
 
@@ -369,7 +472,8 @@ final class AppStore: ObservableObject {
     }
 
     func mediaURL(for track: ShowTrack) -> URL? {
-        guard let filename = track.mediaFilename else { return nil }
+        guard hasActiveProject, project.tracks.contains(where: { $0.id == track.id }),
+              let filename = track.mediaFilename else { return nil }
         // Defend here as well as at JSON validation, because views can draft tracks.
         guard !filename.isEmpty, !filename.hasPrefix("."),
               !filename.contains("/"), !filename.contains("\\"),
@@ -404,38 +508,20 @@ final class AppStore: ObservableObject {
         return url
     }
 
-    /// Recovery is explicit. A successful copy must exist before replacing the
-    /// unreadable original. The copy is retained in Application Support/CueCode.
-    func recoverWithPracticeShow() {
+    func recoverProjectLibrary() {
         guard needsRecovery, !isImporting else { return }
         do {
-            let manager = FileManager.default
-            try manager.createDirectory(at: mediaDirectoryURL, withIntermediateDirectories: true)
-            var recoveryName: String?
-            if manager.fileExists(atPath: projectURL.path) {
-                let name = "project-recovery-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(8)).json"
-                try manager.copyItem(at: projectURL, to: directoryURL.appendingPathComponent(name))
-                recoveryName = name
-            }
-            let fresh = ShowProject.demo()
-            let media = mediaDirectory(for: legacyMediaProjectID == nil ? project.id : fresh.id)
-            try manager.createDirectory(at: media, withIntermediateDirectories: true)
-            try installPracticeMedia(in: media)
-            try write(fresh)
-            project = fresh
-            selectedTrackID = fresh.tracks.first?.id
+            try library.recoverSelection()
+            activeProjectID = nil
+            project = ShowProject(name: "", tracks: [])
+            selectedTrackID = nil
+            errorMessage = nil
+            try loadLibrary()
             canPersist = true
             needsRecovery = false
-            DebugLog.shared.record("project", "recovered", details: ["backupCreated": String(recoveryName != nil)])
-            errorMessage = recoveryName.map {
-                "Practice project opened. The previous file was preserved as \($0)."
-            }
+            DebugLog.shared.record("project", "library_recovered")
         } catch {
-            DebugLog.shared.record("project", "recovery_failed", details: diagnosticErrorFields(error))
-            canPersist = false
-            needsRecovery = true
-            errorMessage = "Recovery could not finish. The previous project was not discarded. "
-                + error.localizedDescription
+            errorMessage = "The library could not be reopened. Its project files were preserved. " + error.localizedDescription
         }
     }
 
@@ -444,7 +530,7 @@ final class AppStore: ObservableObject {
     }
 
     private func commit(_ candidate: ShowProject, action: String, details: [String: String] = [:]) -> Bool {
-        guard canPersist else {
+        guard canPersist, hasActiveProject, candidate.id == activeProjectID else {
             reportReadOnly(action: action)
             return false
         }
@@ -466,27 +552,14 @@ final class AppStore: ObservableObject {
     }
 
     private func write(_ candidate: ShowProject) throws {
-        try candidate.validated()
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(candidate)
-        try data.write(to: projectURL, options: .atomic)
-    }
-
-    private func installPracticeMedia(in directory: URL? = nil) throws {
-        let destination = (directory ?? mediaDirectoryURL).appendingPathComponent("Practice.wav")
-        guard !FileManager.default.fileExists(atPath: destination.path) else { return }
-        if let bundled = Bundle.main.url(forResource: "Practice", withExtension: "wav") {
-            try FileManager.default.copyItem(at: bundled, to: destination)
-        } else {
-            try PracticeMedia.ensure(at: destination)
-        }
+        let created = projects.first(where: { $0.id == candidate.id })?.createdAt ?? Date()
+        let entry = try library.save(candidate, createdAt: created)
+        projects = LocalProjectLibrary.sorted(projects.filter { $0.id != entry.id } + [entry])
     }
 
     private func reportReadOnly(action: String) {
         DebugLog.shared.record("project", "read_only", details: ["operation": action])
-        errorMessage = "Editing is paused to protect the saved project. Use Recover Practice Project to "
-            + "make a recovery copy before starting a fresh practice project."
+        errorMessage = hasActiveProject ? "Editing is paused. Reopen the library from Projects to continue." : LocalLibraryError.noSelection.localizedDescription
     }
 
     private enum StoreError: LocalizedError {

@@ -4,7 +4,7 @@ Native iPhone and iPad programming workspace by Aaron Wade / WadeLightingTools.
 
 CueCode is for breaking down tracks, placing programming cues, and playing media with configurable LTC timecode and audio routing. It uses an original interface and implementation inspired by the workflow discussed for CuePoints.
 
-**Version 0.3.0 (4).** The app targets iOS and iPadOS 17 and later. Use Xcode 27.1 or later to build with the Duo layout APIs.
+**Version 0.4.0 (5).** The app targets iOS and iPadOS 17 and later. Use Xcode 27.1 or later to build with the Duo layout APIs.
 
 ## Generator
 
@@ -47,17 +47,16 @@ Each available physical output has one assignment:
 
 - Track Audio Left
 - Track Audio Right
-- Track Audio Mono
 - LTC
 - Mute
 
-Quick presets provide stereo music, LTC left / mono music right, mono music left / LTC right, and stereo music plus LTC on channel 3 when enough outputs are connected. Track and LTC gains are independent. Presets change assignments, not the generator switch.
+Quick presets provide stereo music, LTC left / audio right, audio left / LTC right, and stereo music plus LTC on channel 3 when enough outputs are connected. Track and LTC gains are independent. Presets change jack assignments. The generator switch keeps its current setting.
 
 On a two-channel connection, one channel of LTC leaves one channel for mono music. Stereo music and a separate LTC feed require at least three outputs.
 
 For a stereo music file, import preserves left and right. If only one side contains signal, it assigns that output and mutes the other. A single-channel music file feeds both outputs in mono. When both source channels contain detected LTC, the initial patch mutes both outputs until you choose the clock and jack.
 
-For a declared LTC stripe, the remaining clean music channel supplies both logical music sides. Mono averages clean left/right audio for ordinary stereo files. Mono sources duplicate their one audio channel.
+For a declared LTC stripe, the remaining clean music channel supplies both logical music sides. A one-channel music file feeds both jacks. An output saved with the old Audio Mono assignment displays **Saved mix** and keeps its original sound until you assign it a new signal.
 
 The engine uses the **active iOS audio route** and its reported channel count. It does not reproduce a desktop application's arbitrary three-device selection or macOS Aggregate Devices. Extra interface channels are muted until assigned. A map requiring more channels than the current output blocks playback; it is not silently downmixed.
 
@@ -72,13 +71,13 @@ Active LTC requires a wired route. Built-in speakers and wireless routes are blo
 - A wide iPad window keeps the track list visible beside the timeline and cues. Narrow windows stack the workspace controls.
 - Import one audio or video file per track through Files.
 - Zoom, seek, and step through the decoded music waveform. Selecting a recorded stripe excludes that channel from the waveform and the music mix.
-- Mark cues with the five built-in tags or create your own project tags. Custom tags are available across tracks and appear by name in the CSV Department column.
+- Mark cues with the five built-in tags or create your own project tags. Use the pencil beside **New Tag** to edit a tag's name, icon, or color across the project. The CSV Department column uses its current name.
 - Tap a cue’s tag or row to seek to its exact frame. Tapping a dot in the waveform’s marker lane also seeks to the cue.
-- Use a cue’s actions to edit its details, change its tag, or delete it. Filter the cue list by tag.
-- Reorder tracks and rename the current project.
+- Swipe left on a cue to reveal **Delete** or swipe right for **Change Tag**. Tap the ellipsis to use the same actions or edit the cue details. Deletion asks for confirmation.
+- Open **Projects** to create a named project, rename one, or switch to another. Import tracks from Files after opening the project they belong to.
 - Save locally after each validated edit.
 - Export UTF-8 CSV with proper quoting and spreadsheet-formula protection.
-- Use an original 96-second, 120 BPM practice track generated locally on first launch.
+- A fresh installation starts with an empty library. Existing practice projects and their edits remain available after updating.
 
 There are no console command, OSC firing, GO, show-calling, or show-operation features.
 
@@ -88,13 +87,15 @@ Open the workspace’s **…** menu, choose **Settings**, then tap **Save Debug 
 
 The report contains a timestamped event history across launches and a snapshot of the selected track, timecode, channel assignments, levels, route and transport. Events include media import, waveform analysis, cue edits, playback, seeking, audio interruptions and errors. When iOS provides a crash or hang diagnostic on a later launch, CueCode records its reporting interval and call stack. Media bytes, project names and cue text stay out of the report.
 
+Sync events identify what triggered a check and how long CueCode spent discovering projects, applying changes, or preparing media. The elapsed times describe work seen by that device. A report cannot measure how long Apple held a change before notifying the device.
+
 If the destination is temporarily unavailable, CueCode keeps its on-device event journal. Reopen the app to resume updating the linked file. **Change Folder** reconnects the report if the folder permission changes.
 
 ## Pick up a project on another device
 
 Open **Settings → iCloud handoff** and enable **Sync projects with iCloud** on each device. Use the same Apple Account with iCloud Drive enabled. This opt-in sync includes imported media, track settings, cue edits and tags. Each device keeps its own debug-report folder authorization.
 
-On the first device, pause where you want to continue, tap **Sync Now**, and wait for **Up to date**. On the second device, a fresh practice installation can pick up the latest cloud project. If it already contains work, select the desired project in Settings. CueCode prepares the referenced media locally and opens the track paused at the saved frame. Output routing is checked against the hardware attached to the receiving device.
+Pause on the first device to save your position. Opening CueCode on the other device starts a refresh when sync is enabled. In **Projects**, select the show you want to work on. CueCode checks for its latest changes and opens the track paused at the saved frame. Newly downloaded recordings become available for playback after verification. Output routing is checked against the hardware attached to the receiving device.
 
 You can keep editing offline. When iCloud is available, CueCode merges edits. If both devices changed the same field, open the conflict in Settings to review and choose a value. Allow iCloud time to upload and download large recordings.
 
@@ -177,7 +178,7 @@ Use the actual iPhone Duo, interface, cabling, and receiving console:
 
 ## Current boundaries
 
-- One open project at a time. Settings lets you switch between projects available for handoff; CSV exports the cue sheet.
+- Work in one project at a time. The project library also works offline. CSV exports the cue sheet for the open project.
 - One primary media asset per track; the first audio track is decoded.
 - Mono/stereo source audio; unsupported multichannel sources are rejected.
 - The cue timeline and generator support 24, 25, and 30 fps non-drop. A file with no confirmed compatible clock needs manual timing review.

@@ -3,6 +3,29 @@ import XCTest
 
 final class ProjectResumeTests: XCTestCase {
     @MainActor
+    func testCloudTrackCanBeEditedBeforeAudioArrivesAndKeepsItsFrame() throws {
+        var track = ShowTrack(durationFrames: 45)
+        track.audioRouting.generatorEnabled = true
+        track.preRollEnabled = true
+        track.preRollFrames = 30
+        let player = PlaybackController()
+        player.load(track: track, url: nil, awaitingDownload: true)
+        XCTAssertTrue(player.isAwaitingDownload)
+        player.seek(to: -7)
+        player.toggle()
+        XCTAssertNil(player.errorMessage)
+        XCTAssertFalse(player.isPlaying)
+        let media = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "Reference", withExtension: "mp4"))
+        player.load(track: track, url: media)
+        XCTAssertFalse(player.isAwaitingDownload)
+        XCTAssertEqual(player.positionFrame, -7)
+        player.unload()
+        XCTAssertNil(player.handoffPosition.trackID)
+        XCTAssertEqual(player.positionFrame, 0)
+        XCTAssertFalse(player.isPreparing)
+    }
+
+    @MainActor
     func testSyncIsOptInAndDisablingItKeepsLaterEditsLocal() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let folder = root.appendingPathComponent("Local")

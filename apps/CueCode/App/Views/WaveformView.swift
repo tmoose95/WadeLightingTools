@@ -6,6 +6,7 @@ struct WaveformView: View {
     let preRollFrames: Int64
     let positionFrame: Int64
     let cues: [Cue]
+    var tagColors: [String: Color] = [:]
     let rate: FrameRate
     let zoom: Double
     let isLoading: Bool
@@ -62,7 +63,7 @@ struct WaveformView: View {
                         context.draw(label, at: CGPoint(x: x, y: size.height - 10), anchor: anchor)
                     }
                     for cue in cues {
-                        let tint = cue.customTagID == nil ? cue.kind.color : CueTheme.trace
+                        let tint = tagColors[cue.tagID] ?? (cue.customTagID == nil ? cue.kind.color : CueTheme.trace)
                         let x = size.width * CGFloat(cue.frame + preRollFrames) / CGFloat(totalFrames)
                         var marker = Path()
                         marker.move(to: CGPoint(x: x, y: 20))

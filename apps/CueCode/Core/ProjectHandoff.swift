@@ -141,19 +141,6 @@ struct ProjectHandoff: Codable, Equatable, Sendable {
                 }
             }
         }
-        // Concurrent devices can independently create equivalent custom tag
-        // names. Deleting their single visible tag must also remove its aliases.
-        let removedNames = current.customTags.filter { old in
-            !project.customTags.contains { $0.displayName.caseInsensitiveCompare(old.displayName) == .orderedSame }
-        }.map(\.displayName)
-        if !removedNames.isEmpty {
-            for key in rows.keys where key.hasPrefix("tag/") && alive(key) {
-                let tag: CueTag = try read(key, "tag")
-                if removedNames.contains(where: { $0.caseInsensitiveCompare(tag.displayName) == .orderedSame }) {
-                    next.rows[key]?[Self.presence] = [HandoffAlternative(version: version, value: Self.no)]
-                }
-            }
-        }
         next.updatedAt = Date()
         self = next
     }
@@ -254,7 +241,15 @@ struct ProjectHandoff: Codable, Equatable, Sendable {
                                           "order": try encoded(project.tracks.map(\.id)),
                                           "tags": try encoded(project.customTags.map(\.id))],
                               "resume": [presence: yes, "position": try encoded(clamped(position, in: project))]]
-        for tag in project.customTags { rows["tag/" + tag.id] = [presence: yes, "tag": try encoded(tag)] }
+        for tag in project.availableTags {
+            let key = (tag.builtIn == nil ? "tag/" : "builtin/") + tag.id
+            // The original custom-tag register remains the identity and name
+            // record. Separate presentation fields merge independently.
+            rows[key] = [
+                presence: yes, "tag": try encoded(CueTag(id: tag.id, name: tag.displayName)),
+                "icon": try encoded(tag.icon), "color": try encoded(tag.paletteColor)
+            ]
+        }
         for track in project.tracks {
             var base = track
             base.cues = []
@@ -291,18 +286,10 @@ struct ProjectHandoff: Codable, Equatable, Sendable {
             try checkFormat()
             let name: String = try read("project", "name")
             let tagOrder: [String] = try read("project", "tags")
-            var tags = [CueTag]()
-            var canonical = [String: CueTag]()
-            let tagIDs = rows.keys.filter { $0.hasPrefix("tag/") && alive($0) }.map { String($0.dropFirst(4)) }
-            for id in Self.ordered(tagIDs, using: tagOrder, by: { $0 }) {
-                let tag: CueTag = try read("tag/" + id, "tag")
-                guard tag.id == id else { throw ProjectHandoffError.invalidManifest }
-                if let existing = tags.first(where: { $0.displayName.caseInsensitiveCompare(tag.displayName) == .orderedSame }) {
-                    canonical[id] = existing
-                } else {
-                    tags.append(tag)
-                    canonical[id] = tag
-                }
+            let decodedTags = try projectTags(order: tagOrder)
+            let tags = decodedTags.filter { $0.builtIn == nil }
+            let overrides = decodedTags.filter { tag in
+                tag.builtIn.map { tag != CueTag(kind: $0) } ?? false
             }
             var cuesByTrack: [UUID: [UUID: Cue]] = [:]
             var cueTimes: [UUID: CueTime] = [:]
@@ -313,7 +300,6 @@ struct ProjectHandoff: Codable, Equatable, Sendable {
                 cue.label = try read(key, "label")
                 cue.note = try read(key, "note")
                 cueTimes[cue.id] = try read(key, "frame")
-                if let id = cue.customTagID, let tag = canonical[id] { cue.assign(tag: tag) }
                 let parent: UUID = try read(key, "parent")
                 cuesByTrack[parent, default: [:]][cue.id] = cue
             }
@@ -346,7 +332,60 @@ struct ProjectHandoff: Codable, Equatable, Sendable {
                 if let last = track.cues.map(\.frame).max() { track.durationFrames = max(track.durationFrames, last) }
                 tracks.append(track)
             }
-            return try ShowProject(id: projectID, name: name, tracks: tracks, customTags: tags).validated()
+            return try ShowProject(id: projectID, name: name, tracks: tracks, customTags: tags, builtInTagOverrides: overrides).validated()
+        }
+    }
+
+    private func projectTags(order: [String]) throws -> [CueTag] {
+        let customIDs = rows.keys.filter { $0.hasPrefix("tag/") && alive($0) }.map { String($0.dropFirst(4)) }
+        let identifiers = CueKind.allCases.map(\.rawValue) + Self.ordered(customIDs, using: order, by: { $0 })
+        let raw = try identifiers.map { id -> CueTag in
+            let kind = CueKind(rawValue: id)
+            let key = (kind == nil ? "tag/" : "builtin/") + id
+            let base: CueTag
+            if let kind, rows[key]?["tag"] == nil {
+                // Older checkpoints supplied the five departments implicitly.
+                base = CueTag(kind: kind)
+            } else {
+                base = try read(key, "tag")
+            }
+            guard base.id == id else { throw ProjectHandoffError.invalidManifest }
+            let icon: CueTagIcon = rows[key]?["icon"] == nil ? base.icon : try read(key, "icon")
+            let color: CueTagColor = rows[key]?["color"] == nil ? base.paletteColor : try read(key, "color")
+            return CueTag(id: id, name: base.displayName, icon: icon, color: color)
+        }
+
+        // Two devices can independently choose the same label. Keep every ID
+        // and cue assignment and suffix only colliding display names. Reserve
+        // existing labels up front, including user-chosen names ending in (2).
+        let reserved = raw.map(\.displayName)
+        var chosen = [String: String]()
+        var used = [String]()
+        let priority = raw.sorted { a, b in
+            func rank(_ tag: CueTag) -> Int {
+                guard let kind = tag.builtIn else { return 2 }
+                return kind.displayName == tag.displayName ? 0 : 1
+            }
+            let lhs = rank(a), rhs = rank(b)
+            return lhs == rhs ? a.id < b.id : lhs < rhs
+        }
+        func contains(_ names: [String], _ name: String) -> Bool {
+            names.contains { $0.caseInsensitiveCompare(name) == .orderedSame }
+        }
+        for tag in priority {
+            var label = tag.displayName
+            if contains(used, label) {
+                var number = 2
+                repeat {
+                    label = "\(tag.displayName) (\(number))"
+                    number += 1
+                } while contains(reserved, label) || contains(used, label)
+            }
+            used.append(label)
+            chosen[tag.id] = label
+        }
+        return raw.map { tag in
+            CueTag(id: tag.id, name: chosen[tag.id] ?? tag.displayName, icon: tag.icon, color: tag.paletteColor)
         }
     }
 

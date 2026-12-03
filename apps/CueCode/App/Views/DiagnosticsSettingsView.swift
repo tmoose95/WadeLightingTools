@@ -36,22 +36,6 @@ struct DiagnosticsSettingsView: View {
                 } header: { Text("iCloud handoff") } footer: {
                     Text("Sync projects, imported audio and video, and your last track and position through your iCloud account. Projects open paused on the receiving device.")
                 }
-                if handoff.enabled && !handoff.projects.isEmpty {
-                    Section("Projects") {
-                        ForEach(handoff.projects) { item in
-                            Button {
-                                Task { try? await handoff.synchronize(open: item.id) }
-                            } label: {
-                                HStack {
-                                    Text(item.name)
-                                    Spacer()
-                                    if item.id == store.project.id { Image(systemName: "checkmark") }
-                                }
-                            }
-                            .disabled(item.id == store.project.id || handoff.isSyncing)
-                        }
-                    }
-                }
                 Section {
                     Button {
                         if diagnostics.hasFolder {
@@ -164,7 +148,7 @@ private struct HandoffConflictReview: View {
         if let cue = project.tracks.lazy.flatMap(\.cues).first(where: { $0.id.uuidString == id }) {
             return "Cue \(cue.number) · \(cue.label)"
         }
-        if let tag = project.customTags.first(where: { $0.id == id }) { return tag.displayName }
+        if let tag = project.availableTags.first(where: { $0.id == id }) { return tag.displayName }
         return row == "resume" ? "Playhead" : (row == "project" ? project.name : row)
     }
 
@@ -178,6 +162,9 @@ private struct HandoffConflictReview: View {
            let track = project.tracks.first(where: { $0.id == mark.trackID }) {
             return "\(track.name) · \(Timecode.format(track.timecodeStartFrames + mark.frame, rate: track.rate))"
         }
+        if field == "tag", let tag = try? decoder.decode(CueTag.self, from: bytes) { return tag.displayName }
+        if field == "icon", let icon = try? decoder.decode(CueTagIcon.self, from: bytes) { return icon.displayName }
+        if field == "color", let color = try? decoder.decode(CueTagColor.self, from: bytes) { return color.displayName }
         if let text = try? decoder.decode(String.self, from: bytes) {
             return text.isEmpty ? "(Empty)" : (field == "parent" ? rowName("track/" + text) : text)
         }

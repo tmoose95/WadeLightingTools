@@ -54,11 +54,11 @@ struct AudioOutputSheet: View {
                         }
                         .disabled(playback.outputChannelCount < 2)
                         Button("TC left · Audio right", systemImage: "arrow.left.arrow.right") {
-                            applyPreset([.ltc, .audioMono])
+                            applyPreset(AudioRouting.tcLeft.channels)
                         }
                         .disabled(playback.outputChannelCount < 2)
                         Button("Audio left · TC right", systemImage: "arrow.left.arrow.right") {
-                            applyPreset([.audioMono, .ltc])
+                            applyPreset(AudioRouting.tcRight.channels)
                         }
                         .disabled(playback.outputChannelCount < 2)
                         Button("Stereo audio + TC on channel 3", systemImage: "point.3.connected.trianglepath.dotted") {
@@ -69,37 +69,38 @@ struct AudioOutputSheet: View {
                 }
                 Section {
                     ForEach(routing.channels.indices, id: \.self) { index in
-                        Picker(selection: Binding(
-                            get: {
-                                routing.channels.indices.contains(index) ? routing.channels[index] : .mute
-                            },
-                            set: {
-                                // A route resize can remove this row before
-                                // SwiftUI has retired its existing binding.
-                                if routing.channels.indices.contains(index) { routing.channels[index] = $0 }
-                            }
-                        )) {
-                            ForEach(OutputSignal.allCases) { signal in
-                                Text(signal.displayName).tag(signal)
-                            }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("Output \(index + 1)").font(.body.weight(.medium))
-                                if index >= playback.outputChannelCount {
-                                    Text("Disconnected").font(.caption).foregroundStyle(.secondary)
-                                } else if let name = channelName(index) {
-                                    Text(name).font(.caption).foregroundStyle(.secondary)
+                        let current = routing.channels[index]
+                        Menu {
+                            ForEach(OutputSignal.assignable) { signal in
+                                Button {
+                                    if routing.channels.indices.contains(index) { routing.channels[index] = signal }
+                                } label: {
+                                    if current == signal { Label(signal.displayName, systemImage: "checkmark") }
+                                    else { Text(signal.displayName) }
                                 }
                             }
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("Output \(index + 1)").font(.body.weight(.medium))
+                                    if index >= playback.outputChannelCount {
+                                        Text("Disconnected").font(.caption).foregroundStyle(.secondary)
+                                    } else if let name = channelName(index) {
+                                        Text(name).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                Text(current.displayName)
+                                Image(systemName: "chevron.up.chevron.down").font(.caption)
+                            }
                         }
-                        .pickerStyle(.menu)
                         .accessibilityLabel("Output \(index + 1)")
-                        .accessibilityValue(routing.channels.indices.contains(index) ? routing.channels[index].displayName : "")
+                        .accessibilityValue(current.displayName)
                         .accessibilityIdentifier("output-\(index + 1)")
                         .disabled(index >= playback.outputChannelCount)
                     }
                 } header: { Text("Channel assignments") } footer: {
-                    Text("Each physical output carries one selected signal. Mono averages the clean left and right audio. A declared timecode stripe never enters the music mix.")
+                    Text("Each physical output carries one signal. A recorded timecode stripe stays out of the music.")
                 }
                 Section("Levels") {
                     gainControl("Track audio", gain: $routing.musicGain)

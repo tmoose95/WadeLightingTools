@@ -1,14 +1,16 @@
 import Foundation
 
-public enum OutputSignal: String, Codable, CaseIterable, Identifiable, Sendable {
+public enum OutputSignal: String, Codable, Identifiable, Sendable {
     case mute, audioLeft, audioRight, audioMono, ltc
+    /// An older project can still render its summed mix until the user repatches the jack.
+    public static let assignable: [OutputSignal] = [.audioLeft, .audioRight, .ltc, .mute]
     public var id: String { rawValue }
     public var displayName: String {
         switch self {
         case .mute: return "Mute"
         case .audioLeft: return "Audio Left"
         case .audioRight: return "Audio Right"
-        case .audioMono: return "Audio Mono"
+        case .audioMono: return "Saved mix"
         case .ltc: return "LTC"
         }
     }
@@ -63,8 +65,8 @@ public struct AudioRouting: Codable, Equatable, Sendable {
     }
 
     public static var stereo: AudioRouting { AudioRouting() }
-    public static var tcLeft: AudioRouting { AudioRouting(channels: [.ltc, .audioMono]) }
-    public static var tcRight: AudioRouting { AudioRouting(channels: [.audioMono, .ltc]) }
+    public static var tcLeft: AudioRouting { AudioRouting(channels: [.ltc, .audioRight]) }
+    public static var tcRight: AudioRouting { AudioRouting(channels: [.audioLeft, .ltc]) }
 
     public var usesGeneratedLTC: Bool { generatorEnabled }
 
@@ -152,7 +154,7 @@ extension MediaSignalAnalysis {
             return AudioRouting(channels: [activeChannels[0] ? .audioLeft : .mute, .ltc],
                                 sourceStripe: .right, generatorEnabled: false)
         }
-        if channelCount == 1 { return AudioRouting(channels: [.audioMono, .audioMono]) }
+        if channelCount == 1 { return .stereo }
         if activeChannels == [true, false] { return AudioRouting(channels: [.audioLeft, .mute]) }
         if activeChannels == [false, true] { return AudioRouting(channels: [.mute, .audioRight]) }
         return .stereo

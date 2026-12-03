@@ -61,6 +61,7 @@ struct CueEditorSheet: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Save") { save() }.bold() }
             }
         }
+        .protectHandoffDraft()
     }
 
     private func save() {
@@ -200,6 +201,7 @@ struct TrackSettingsSheet: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Save") { save() }.bold() }
             }
         }
+        .protectHandoffDraft()
     }
 
     private func save() {
@@ -234,4 +236,19 @@ struct TrackSettingsSheet: View {
             validationError = error.localizedDescription
         }
     }
+}
+
+private struct HandoffDraftModifier: ViewModifier {
+    @EnvironmentObject private var store: AppStore
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { store.beginEditing(id) }
+            .onDisappear { store.finishEditing(id) }
+    }
+}
+
+extension View {
+    func protectHandoffDraft() -> some View { modifier(HandoffDraftModifier()) }
 }

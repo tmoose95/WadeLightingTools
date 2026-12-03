@@ -22,9 +22,14 @@ final class AppStore: ObservableObject {
     @Published var errorMessage: String?
     @Published private(set) var isImporting = false
     @Published private(set) var needsRecovery = false
+    private var openEditors = Set<UUID>()
+    var isEditingProject: Bool { !openEditors.isEmpty }
+    func beginEditing(_ id: UUID) { openEditors.insert(id) }
+    func finishEditing(_ id: UUID) { openEditors.remove(id) }
 
-    private let directoryURL: URL
-    private let mediaDirectoryURL: URL
+    let directoryURL: URL
+    private var legacyMediaProjectID: UUID?
+    private var mediaDirectoryURL: URL { mediaDirectory(for: project.id) }
     private let projectURL: URL
     private var canPersist = true
 
@@ -38,13 +43,16 @@ final class AppStore: ObservableObject {
             ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
                 .appendingPathComponent("Library/Application Support", isDirectory: true)
         directoryURL = projectDirectory ?? support.appendingPathComponent("CueCode", isDirectory: true)
-        mediaDirectoryURL = directoryURL.appendingPathComponent("Media", isDirectory: true)
         projectURL = directoryURL.appendingPathComponent("project.json")
         project = ShowProject.demo()
         selectedTrackID = project.tracks.first?.id
+        let ownerURL = directoryURL.appendingPathComponent("Handoff/legacy-media-owner.json")
+        if let data = try? Data(contentsOf: ownerURL) {
+            legacyMediaProjectID = try? JSONDecoder().decode(UUID.self, from: data)
+        }
 
         do {
-            try manager.createDirectory(at: mediaDirectoryURL, withIntermediateDirectories: true)
+            try manager.createDirectory(at: directoryURL, withIntermediateDirectories: true)
             if manager.fileExists(atPath: projectURL.path) {
                 do {
                     let data = try Data(contentsOf: projectURL)
@@ -61,10 +69,12 @@ final class AppStore: ObservableObject {
                         + error.localizedDescription
                 }
             } else {
+                try manager.createDirectory(at: mediaDirectoryURL, withIntermediateDirectories: true)
                 try installPracticeMedia()
                 try write(project)
                 DebugLog.shared.record("project", "practice_project_created")
             }
+            try manager.createDirectory(at: mediaDirectoryURL, withIntermediateDirectories: true)
         } catch {
             DebugLog.shared.record("project", "initialization_failed", details: diagnosticErrorFields(error))
             canPersist = false
@@ -77,6 +87,57 @@ final class AppStore: ObservableObject {
     func selectTrack(_ id: UUID) {
         guard project.tracks.contains(where: { $0.id == id }) else { return }
         selectedTrackID = id
+    }
+
+    /// Existing installations retain their original Media directory. Projects opened
+    /// from another device use isolated media directories, even for identical filenames.
+    func prepareHandoffStorage() throws {
+        guard canPersist else { throw HandoffStoreError.recoveryRequired }
+        let handoff = directoryURL.appendingPathComponent("Handoff", isDirectory: true)
+        try FileManager.default.createDirectory(at: handoff, withIntermediateDirectories: true)
+        let owner = handoff.appendingPathComponent("legacy-media-owner.json")
+        if FileManager.default.fileExists(atPath: owner.path) {
+            legacyMediaProjectID = try JSONDecoder().decode(UUID.self, from: Data(contentsOf: owner))
+        } else {
+            try JSONEncoder().encode(project.id).write(to: owner, options: .atomic)
+            legacyMediaProjectID = project.id
+        }
+    }
+
+    func mediaDirectory(for id: UUID) -> URL {
+        if id == (legacyMediaProjectID ?? project.id) {
+            return directoryURL.appendingPathComponent("Media", isDirectory: true)
+        }
+        return directoryURL.appendingPathComponent("Handoff/\(id.uuidString)/Media", isDirectory: true)
+    }
+
+    /// The incoming aggregate is published to observers only after every referenced
+    /// file is locally readable and the new project has been written atomically.
+    func activateHandoff(_ candidate: ShowProject, selection: UUID?) throws {
+        guard canPersist, !isImporting else { throw HandoffStoreError.recoveryRequired }
+        try candidate.validated()
+        let media = mediaDirectory(for: candidate.id)
+        for name in Set(candidate.tracks.compactMap(\.mediaFilename)) {
+            guard FileManager.default.isReadableFile(atPath: media.appendingPathComponent(name).path) else {
+                throw HandoffStoreError.mediaUnavailable
+            }
+        }
+        try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
+        if candidate != project {
+            try write(candidate)
+            project = candidate
+        }
+        selectedTrackID = candidate.tracks.first(where: { $0.id == selection })?.id ?? candidate.tracks.first?.id
+    }
+
+    enum HandoffStoreError: LocalizedError {
+        case recoveryRequired, mediaUnavailable
+        var errorDescription: String? {
+            switch self {
+            case .recoveryRequired: return "Finish the import or recover the local project before syncing."
+            case .mediaUnavailable: return "Waiting for all project media to become available on this device."
+            }
+        }
     }
 
     @discardableResult
@@ -356,8 +417,10 @@ final class AppStore: ObservableObject {
                 try manager.copyItem(at: projectURL, to: directoryURL.appendingPathComponent(name))
                 recoveryName = name
             }
-            try installPracticeMedia()
             let fresh = ShowProject.demo()
+            let media = mediaDirectory(for: legacyMediaProjectID == nil ? project.id : fresh.id)
+            try manager.createDirectory(at: media, withIntermediateDirectories: true)
+            try installPracticeMedia(in: media)
             try write(fresh)
             project = fresh
             selectedTrackID = fresh.tracks.first?.id
@@ -410,8 +473,8 @@ final class AppStore: ObservableObject {
         try data.write(to: projectURL, options: .atomic)
     }
 
-    private func installPracticeMedia() throws {
-        let destination = mediaDirectoryURL.appendingPathComponent("Practice.wav")
+    private func installPracticeMedia(in directory: URL? = nil) throws {
+        let destination = (directory ?? mediaDirectoryURL).appendingPathComponent("Practice.wav")
         guard !FileManager.default.fileExists(atPath: destination.path) else { return }
         if let bundled = Bundle.main.url(forResource: "Practice", withExtension: "wav") {
             try FileManager.default.copyItem(at: bundled, to: destination)

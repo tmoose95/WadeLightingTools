@@ -71,6 +71,28 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "D8F47FF85B94FE7BEC6761A8";
 		};
+		"CFD688EBE6A69A269111167B" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"name" = "HandoffMetadataIndex.swift";
+			"path" = "App/Services/HandoffMetadataIndex.swift";
+			"sourceTree" = "<group>";
+		};
+		"097ED7C0CA8DCD3DE9EB32F3" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "CFD688EBE6A69A269111167B";
+		};
+		"1D52D97F093D8E48E877E9C1" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"name" = "ICloudProjectTransport.swift";
+			"path" = "App/Services/ICloudProjectTransport.swift";
+			"sourceTree" = "<group>";
+		};
+		"79858848E654C49C4228CB15" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "1D52D97F093D8E48E877E9C1";
+		};
 		"985B930666B6A9B39EB08689" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -103,6 +125,17 @@
 		"FA5E4F5DF7894361E4553C06" = {
 			"isa" = "PBXBuildFile";
 			"fileRef" = "C929AAACF0236DC43CE5AD31";
+		};
+		"86F5F91A9B2816429B5B059E" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"name" = "ProjectHandoffSync.swift";
+			"path" = "App/Services/ProjectHandoffSync.swift";
+			"sourceTree" = "<group>";
+		};
+		"BCC809D17321764C62601852" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "86F5F91A9B2816429B5B059E";
 		};
 		"10EB7F6EB67475E29FADB431" = {
 			"isa" = "PBXFileReference";
@@ -269,6 +302,17 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "F00F03F892AD1887837BFC98";
 		};
+		"F3D85087009E72F643271648" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"name" = "ProjectHandoff.swift";
+			"path" = "Core/ProjectHandoff.swift";
+			"sourceTree" = "<group>";
+		};
+		"CA0043A7B41BF7D4333B7D64" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "F3D85087009E72F643271648";
+		};
 		"E792142B2308255D31ABAC01" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -296,6 +340,13 @@
 			"lastKnownFileType" = "text.plist.xml";
 			"name" = "Info.plist";
 			"path" = "App/Info.plist";
+			"sourceTree" = "<group>";
+		};
+		"BE341CDBB6D9BB361B73E5C6" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "text.plist.xml";
+			"name" = "CueCode.entitlements";
+			"path" = "App/CueCode.entitlements";
 			"sourceTree" = "<group>";
 		};
 		"9E8339A4A9D248211B847EFF" = {
@@ -352,9 +403,12 @@
 				"FC5A0745B6BFA185D73A5D32",
 				"A145A0FEC80295EAB0780AF7",
 				"D8F47FF85B94FE7BEC6761A8",
+				"CFD688EBE6A69A269111167B",
+				"1D52D97F093D8E48E877E9C1",
 				"985B930666B6A9B39EB08689",
 				"E946BFEDE9360E16977F2137",
 				"C929AAACF0236DC43CE5AD31",
+				"86F5F91A9B2816429B5B059E",
 				"10EB7F6EB67475E29FADB431",
 				"F402BACB0F0ECE25AED8E9F9",
 				"A79E90A48A35B8D43B97FB23",
@@ -367,6 +421,7 @@
 				"BD86C475C658B852385DB91F",
 				"9A399899512887E82BD7C47D",
 				"44B66F0A63679C50ECCB7D15",
+				"BE341CDBB6D9BB361B73E5C6",
 				"9E8339A4A9D248211B847EFF",
 				"699E4CCBDFC5279A207A824C",
 				"FA3ED3B5B17087BDF5841F41",
@@ -381,6 +436,7 @@
 				"AB1B7B426E3A93B58BBB58C5",
 				"F6D4BA983B189240F452DD1A",
 				"F00F03F892AD1887837BFC98",
+				"F3D85087009E72F643271648",
 				"E792142B2308255D31ABAC01",
 			);
 		};
@@ -423,9 +479,12 @@
 				"998FDF7C5B7CD73CF9A047A9",
 				"7AD6FC6AE1FD097267CF1BC1",
 				"2ED3D2F5F0B5BECBC51AF807",
+				"097ED7C0CA8DCD3DE9EB32F3",
+				"79858848E654C49C4228CB15",
 				"164BF74717D19D39F7708950",
 				"B7E7F9F0FDD6B556C0DF8B03",
 				"FA5E4F5DF7894361E4553C06",
+				"BCC809D17321764C62601852",
 				"F3012C52CAE79E83A2501F90",
 				"0DBDA774B04D230DFB383951",
 				"0E37FB034626F474BDA95521",
@@ -441,6 +500,7 @@
 				"1EBA571E63495413D1854B9E",
 				"97F2C773530B28262412E003",
 				"2DA39F69E10EABF7B9DFABF7",
+				"CA0043A7B41BF7D4333B7D64",
 				"287E8700279FD1FE754BA085",
 				"AEB4D79E15B95D643AF721CE",
 			);
@@ -499,7 +559,8 @@
 				"ASSETCATALOG_COMPILER_APPICON_NAME" = "AppIcon";
 				"ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME" = "AccentColor";
 				"CODE_SIGN_STYLE" = "Automatic";
-				"CURRENT_PROJECT_VERSION" = "3";
+				"CODE_SIGN_ENTITLEMENTS" = "App/CueCode.entitlements";
+				"CURRENT_PROJECT_VERSION" = "4";
 				"DEVELOPMENT_TEAM" = "";
 				"ENABLE_PREVIEWS" = "YES";
 				"GENERATE_INFOPLIST_FILE" = "NO";
@@ -512,7 +573,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				"MARKETING_VERSION" = "0.2.1";
+				"MARKETING_VERSION" = "0.3.0";
 				"PRODUCT_BUNDLE_IDENTIFIER" = "com.wadelightingtools.CueCode";
 				"PRODUCT_NAME" = "$(TARGET_NAME)";
 				"SUPPORTED_PLATFORMS" = "iphoneos iphonesimulator";
@@ -553,7 +614,8 @@
 				"ASSETCATALOG_COMPILER_APPICON_NAME" = "AppIcon";
 				"ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME" = "AccentColor";
 				"CODE_SIGN_STYLE" = "Automatic";
-				"CURRENT_PROJECT_VERSION" = "3";
+				"CODE_SIGN_ENTITLEMENTS" = "App/CueCode.entitlements";
+				"CURRENT_PROJECT_VERSION" = "4";
 				"DEVELOPMENT_TEAM" = "";
 				"ENABLE_PREVIEWS" = "YES";
 				"GENERATE_INFOPLIST_FILE" = "NO";
@@ -566,7 +628,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				"MARKETING_VERSION" = "0.2.1";
+				"MARKETING_VERSION" = "0.3.0";
 				"PRODUCT_BUNDLE_IDENTIFIER" = "com.wadelightingtools.CueCode";
 				"PRODUCT_NAME" = "$(TARGET_NAME)";
 				"SUPPORTED_PLATFORMS" = "iphoneos iphonesimulator";
@@ -627,6 +689,12 @@
 			"path" = "DiagnosticsTests.swift";
 			"sourceTree" = "<group>";
 		};
+		"CD137B83CB420F24C4FD91C0" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "ICloudProjectTransportTests.swift";
+			"sourceTree" = "<group>";
+		};
 		"3881E26013C211BD0CA7CA3C" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -637,6 +705,12 @@
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
 			"path" = "MediaSignalAnalyzerTests.swift";
+			"sourceTree" = "<group>";
+		};
+		"FFC939BE88B5CFBE2F875759" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "ProjectResumeTests.swift";
 			"sourceTree" = "<group>";
 		};
 		"B473CD705D4C5F07F7C0B673" = {
@@ -665,8 +739,10 @@
 				"3CC2AD3D0EC2A28A35EB8184",
 				"69C0DC2D68F97302E21F38E9",
 				"F83E208A2D8AB7B9E7C340BA",
+				"CD137B83CB420F24C4FD91C0",
 				"3881E26013C211BD0CA7CA3C",
 				"BF3CD54B265EA7238C5782A8",
+				"FFC939BE88B5CFBE2F875759",
 				"B473CD705D4C5F07F7C0B673",
 				"D311C9438105C8D06ACC8A3E",
 			);
@@ -684,6 +760,10 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "F83E208A2D8AB7B9E7C340BA";
 		};
+		"18F3DB5B417CD5F896BD4642" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "CD137B83CB420F24C4FD91C0";
+		};
 		"FDC17D6844EF3CF9526882F7" = {
 			"isa" = "PBXBuildFile";
 			"fileRef" = "3881E26013C211BD0CA7CA3C";
@@ -691,6 +771,10 @@
 		"B45C473367D1382E6F56CDE4" = {
 			"isa" = "PBXBuildFile";
 			"fileRef" = "BF3CD54B265EA7238C5782A8";
+		};
+		"3B189C72A0D8C960F401DC14" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "FFC939BE88B5CFBE2F875759";
 		};
 		"B422D9C04EEAC1E3E8CCE3D1" = {
 			"isa" = "PBXBuildFile";
@@ -703,8 +787,10 @@
 				"1C184027B99E957D8A8C531E",
 				"629181E0B1DD9617DBE08ACE",
 				"0D10D7060124562E751D6164",
+				"18F3DB5B417CD5F896BD4642",
 				"FDC17D6844EF3CF9526882F7",
 				"B45C473367D1382E6F56CDE4",
+				"3B189C72A0D8C960F401DC14",
 				"B422D9C04EEAC1E3E8CCE3D1",
 			);
 			"runOnlyForDeploymentPostprocessing" = 0;

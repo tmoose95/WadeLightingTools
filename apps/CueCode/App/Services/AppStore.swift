@@ -72,8 +72,8 @@ final class AppStore: ObservableObject {
     }
 
     private func loadLibrary() throws {
-        organization = try library.loadOrganization()
         let contents = try library.load()
+        organization = try library.loadOrganization()
         projects = contents.entries.filter { !organization.deletedProjectIDs.contains($0.id) }
         savedSelection = contents.selection
         legacyMediaProjectID = contents.legacyMediaOwner
@@ -366,6 +366,12 @@ final class AppStore: ObservableObject {
         guard let trackIndex = selectedTrackIndex,
               let cueIndex = project.tracks[trackIndex].cues.firstIndex(where: { $0.id == cue.id }) else { return }
         var candidate = project
+        let track = candidate.tracks[trackIndex]
+        // The last imported cue is a provisional end until the user links media.
+        if track.cuePointsCSV != nil, track.mediaFilename == nil, cue.frame > track.durationFrames,
+           cue.frame <= track.rate.framesPerDay - track.configuredPreRollFrames {
+            candidate.tracks[trackIndex].durationFrames = cue.frame
+        }
         candidate.tracks[trackIndex].cues[cueIndex] = cue
         _ = commit(candidate, action: "cue_edited", details: [
             "trackID": project.tracks[trackIndex].id.uuidString, "cueID": cue.id.uuidString,
@@ -426,126 +432,33 @@ final class AppStore: ObservableObject {
         ])
     }
 
-    /// Preserve the original channels; initialize an editable patch from the copied audio.
     @discardableResult
     func importMedia(url: URL) async -> ImportedTrack? {
         guard !isImporting else { return nil }
-        guard canPersist else {
-            reportReadOnly(action: "import")
-            return nil
-        }
-        guard let importingProjectID = activeProjectID else {
+        guard canPersist else { reportReadOnly(action: "import"); return nil }
+        guard let id = activeProjectID else {
             errorMessage = LocalLibraryError.noSelection.localizedDescription
             return nil
         }
         isImporting = true
-        DebugLog.shared.record("project", "import_started")
         defer { isImporting = false }
-
-        let hasScope = url.startAccessingSecurityScopedResource()
-        defer { if hasScope { url.stopAccessingSecurityScopedResource() } }
-
-        var copiedURL: URL?
-        var didCommit = false
-        defer {
-            if !didCommit, let copiedURL {
-                try? FileManager.default.removeItem(at: copiedURL)
-            }
-        }
-
+        DebugLog.shared.record("project", "import_started")
         do {
+            let asset = try await ImportedMediaAsset.copyAndAnalyze(url, into: mediaDirectory(for: id))
+            var committed = false
+            defer { if !committed { try? FileManager.default.removeItem(at: asset.url) } }
             try Task.checkCancellation()
-            let originalExtension = url.pathExtension.lowercased()
-            let safeExtension = originalExtension.unicodeScalars.allSatisfy {
-                CharacterSet.alphanumerics.contains($0)
-            } && originalExtension.count <= 12 && !originalExtension.isEmpty
-                ? originalExtension : "media"
-            let filename = UUID().uuidString + "." + safeExtension
-            try FileManager.default.createDirectory(at: mediaDirectoryURL, withIntermediateDirectories: true)
-            let destination = mediaDirectoryURL.appendingPathComponent(filename)
-            copiedURL = destination
-
-            // A large local/cloud-provider copy must not freeze cue editing.
-            let copyTask = Task.detached(priority: .userInitiated) {
-                let coordinator = NSFileCoordinator()
-                var coordinationError: NSError?
-                var copyError: Error?
-                coordinator.coordinate(readingItemAt: url, options: .withoutChanges, error: &coordinationError) { readableURL in
-                    do {
-                        try FileManager.default.copyItem(at: readableURL, to: destination)
-                    } catch {
-                        copyError = error
-                    }
-                }
-                if let coordinationError { throw coordinationError }
-                if let copyError { throw copyError }
-            }
-            try await copyTask.value
-            try Task.checkCancellation()
-
-            let asset = AVURLAsset(url: destination)
-            let duration = try await asset.load(.duration)
-            let seconds = duration.seconds
-            guard seconds.isFinite, seconds > 0, seconds <= 86_400 else {
-                throw StoreError.unsupportedDuration
-            }
-            guard try await asset.load(.isPlayable) else {
-                throw StoreError.unplayableMedia
-            }
-            let videos = try await asset.loadTracks(withMediaType: .video)
-            var clock: (rate: FrameRate, startFrame: Int64)?
-            var notice: String?
-            let routing: AudioRouting
-            do {
-                let measured = try await MediaSignalAnalyzer.analyze(url: destination)
-                clock = measured.importClock
-                routing = measured.importRouting
-                if measured.ltcChannels.count > 1 {
-                    notice = "Both channels contain timecode. Choose the source below, then assign its jack in Audio outputs. Both outputs start muted."
-                } else if !measured.ltcChannels.isEmpty && clock == nil {
-                    notice = "CodeCues found recorded LTC but could not confirm one continuous clock for this file. The output follows the recording, including any address jumps. Cue labels use the start and frame rate below."
-                }
-                DebugLog.shared.record("project", "import_audio_analyzed", details: [
-                    "sourceChannels": String(measured.channelCount),
-                    "activeChannels": measured.activeChannels.map { $0 ? "1" : "0" }.joined(separator: ","),
-                    "ltcChannels": measured.ltcChannels.map { String($0 + 1) }.joined(separator: ","),
-                    "outputs": routing.channels.map(\.rawValue).joined(separator: ","),
-                    "clockConfirmed": String(clock != nil),
-                    "clockRate": clock.map { String($0.rate.nominalFPS) } ?? "unconfirmed",
-                    "timecodeAtMediaStart": clock.map { String($0.startFrame) } ?? "unconfirmed"
-                ])
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                // Keep a playable asset available for explicit patching when analysis fails.
-                routing = AudioRouting(channels: [.mute, .mute], generatorEnabled: false)
-                notice = "Audio analysis was unavailable. The outputs are muted. Check the source and assign your outputs before playback."
-                DebugLog.shared.record("project", "import_audio_analysis_failed", details: diagnosticErrorFields(error))
-            }
-            let rate = clock?.rate ?? .fps30
-            let title = url.deletingPathExtension().lastPathComponent
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let track = ShowTrack(
-                name: title.isEmpty ? "Imported media" : title,
-                rate: rate,
-                durationFrames: max(1, rate.frames(forSeconds: seconds)),
-                timecodeStartFrames: clock?.startFrame ?? 0,
-                mediaFilename: filename,
-                isVideo: !videos.isEmpty,
-                audioRouting: routing
-            )
-            try Task.checkCancellation()
-            guard activeProjectID == importingProjectID else { throw CancellationError() }
+            guard activeProjectID == id else { throw CancellationError() }
+            let rate = asset.clock?.rate ?? .fps30
+            let title = url.deletingPathExtension().lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+            let track = ShowTrack(name: title.isEmpty ? "Imported media" : title, rate: rate,
+                durationFrames: max(1, rate.frames(forSeconds: asset.seconds)), timecodeStartFrames: asset.clock?.startFrame ?? 0,
+                mediaFilename: asset.url.lastPathComponent, isVideo: asset.isVideo, audioRouting: asset.routing)
             var candidate = project
             candidate.tracks.append(track)
-            if commit(candidate, action: "media_imported", details: [
-                "trackID": track.id.uuidString, "video": String(track.isVideo),
-                "durationFrames": String(track.durationFrames), "fps": String(rate.nominalFPS)
-            ]) {
-                didCommit = true
-                selectedTrackID = track.id
-                return ImportedTrack(track: track, notice: notice)
-            }
+            committed = commit(candidate, action: "media_imported", details: ["trackID": track.id.uuidString,
+                "video": String(track.isVideo), "durationFrames": String(track.durationFrames), "fps": String(rate.nominalFPS)])
+            if committed { selectedTrackID = track.id; return ImportedTrack(track: track, notice: asset.notice) }
         } catch is CancellationError {
             DebugLog.shared.record("project", "import_cancelled")
         } catch {
@@ -553,6 +466,110 @@ final class AppStore: ObservableObject {
             errorMessage = "The media was not imported. " + error.localizedDescription
         }
         return nil
+    }
+
+    func readCuePointsFile(_ url: URL) async throws -> CuePointsDocument {
+        let result = try await Task.detached(priority: .userInitiated) {
+            try ProjectImportFile.read(url) { source in
+                let handle = try FileHandle(forReadingFrom: source)
+                defer { try? handle.close() }
+                let limit = CuePointsCSV.maximumFileBytes
+                let count = try handle.seekToEnd()
+                guard count <= limit else { throw CuePointsImportError.fileTooLarge }
+                try handle.seek(toOffset: 0)
+                var data = Data()
+                while let block = try handle.read(upToCount: 262_144), !block.isEmpty {
+                    guard data.count <= limit - block.count else { throw CuePointsImportError.fileTooLarge }
+                    data.append(block)
+                }
+                return try CuePointsCSV.parse(data)
+            }
+        }.value
+        try Task.checkCancellation()
+        return result
+    }
+
+    /// All media are private to a freshly allocated UUID. Existing documents and originals
+    /// stay intact if any attachment, clock validation or persistent write fails.
+    func importCuePoints(_ source: ShowProject, in folderID: UUID? = nil, mediaFolder: URL? = nil) async throws -> [String] {
+        try requireSwitch()
+        var next = source
+        next.id = UUID()
+        next.name = try Self.projectName(next.name)
+        _ = try next.validated()
+        guard !next.tracks.isEmpty, next.tracks.allSatisfy({ $0.mediaFilename == nil }) else { throw CuePointsImportError.invalidProject }
+        if let folderID, !organization.folders.contains(where: { $0.id == folderID }) { throw ProjectOrganizationError.missingFolder }
+        isImporting = true
+        defer { isImporting = false }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("CuePoints-import-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var notices = [String]()
+        if let mediaFolder {
+            let access = mediaFolder.startAccessingSecurityScopedResource()
+            defer { if access { mediaFolder.stopAccessingSecurityScopedResource() } }
+            let names = next.tracks.map(\.name)
+            let matches = try await Task.detached(priority: .userInitiated) {
+                try CuePointsMediaFolder.matches(in: mediaFolder, trackNames: names)
+            }.value
+            for index in next.tracks.indices {
+                try Task.checkCancellation()
+                guard let url = matches[index] else { continue }
+                let asset = try await ImportedMediaAsset.copyAndAnalyze(url, into: directory)
+                let linked = try asset.linking(to: next.tracks[index])
+                next.tracks[index] = linked.track
+                if let notice = linked.notice { notices.append(linked.track.name + " — " + notice) }
+            }
+        }
+        try Task.checkCancellation()
+        let hasMedia = next.tracks.contains { $0.mediaFilename != nil }
+        let result = try library.installImportedProject(next, in: folderID, stagedMediaDirectory: hasMedia ? directory : nil)
+        organization = result.organization
+        savedSelection = result.selection
+        projects = LocalProjectLibrary.sorted(projects + [result.entry])
+        assign(next, trackID: next.tracks.first?.id)
+        DebugLog.shared.record("project", "cuepoints_imported", details: ["tracks": String(next.tracks.count)])
+        return notices
+    }
+
+    func linkCuePointsMedia(url: URL, to trackID: UUID) async throws -> ImportedTrack {
+        guard canPersist else { throw HandoffStoreError.recoveryRequired }
+        guard !isImporting else { throw LocalLibraryError.busy }
+        guard let id = activeProjectID, let original = project.tracks.first(where: { $0.id == trackID }) else {
+            throw CuePointsImportError.unavailableTrack
+        }
+        isImporting = true
+        defer { isImporting = false }
+        let asset = try await ImportedMediaAsset.copyAndAnalyze(url, into: mediaDirectory(for: id))
+        var committed = false
+        defer { if !committed { try? FileManager.default.removeItem(at: asset.url) } }
+        try Task.checkCancellation()
+        var candidate = try localProject(id)
+        guard id == activeProjectID, let index = candidate.tracks.firstIndex(where: { $0.id == trackID }),
+              candidate.tracks[index].mediaFilename == original.mediaFilename else { throw CuePointsImportError.unavailableTrack }
+        let linked = try asset.linking(to: candidate.tracks[index])
+        candidate.tracks[index] = linked.track
+        try write(candidate)
+        committed = true
+        project = candidate
+        DebugLog.shared.record("project", "cuepoints_media_linked", details: ["trackID": trackID.uuidString])
+        return linked
+    }
+
+    func exportCuePointsCSV(trackID: UUID? = nil) throws -> URL {
+        guard let id = activeProjectID else { throw LocalLibraryError.noSelection }
+        try requireLiveProject(id)
+        let csv = try CuePointsCSV.export(project: project, trackID: trackID)
+        let title = trackID.flatMap { id in project.tracks.first(where: { $0.id == id })?.name } ?? project.name
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("CuePoints-Exports")
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: " -_"))
+        let safe = String(title.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }.prefix(60))
+        let url = directory.appendingPathComponent("CuePoints-" + safe + ".csv")
+        do { try Data(csv.utf8).write(to: url, options: .atomic) }
+        catch { try? FileManager.default.removeItem(at: directory); throw error }
+        DebugLog.shared.record("project", "cuepoints_csv_exported", details: ["scope": trackID == nil ? "project" : "track"])
+        return url
     }
 
     func mediaURL(for track: ShowTrack) -> URL? {
@@ -651,17 +668,7 @@ final class AppStore: ObservableObject {
         errorMessage = hasActiveProject ? "Editing is paused. Reopen the library from Projects to continue." : LocalLibraryError.noSelection.localizedDescription
     }
 
-    private enum StoreError: LocalizedError {
-        case unsupportedDuration, unplayableMedia
-        var errorDescription: String? {
-            switch self {
-            case .unsupportedDuration:
-                return "Choose a local audio or video file with a duration between one frame and 24 hours."
-            case .unplayableMedia:
-                return "iOS cannot play this media file. Try an ordinary WAV, MP3, M4A, MOV, or MP4 file."
-            }
-        }
-    }
+
 }
 
 /// Localized error descriptions and userInfo may contain media names or paths.

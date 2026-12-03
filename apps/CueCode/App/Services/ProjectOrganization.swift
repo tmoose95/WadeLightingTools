@@ -86,6 +86,12 @@ struct ProjectOrganization: Codable, Equatable, Sendable {
         if self.folderID(for: id) != folderID { memberships[id] = try change(folderID) }
     }
 
+    /// A project import is staged under an unused UUID before it becomes visible.
+    /// Discard its unpublished move if the document commit never happened.
+    mutating func discardUnpublishedMembership(for id: UUID) {
+        memberships.removeValue(forKey: id)
+    }
+
     mutating func deleteProject(_ id: UUID) {
         deletedProjectIDs.insert(id)
         memberships.removeValue(forKey: id)

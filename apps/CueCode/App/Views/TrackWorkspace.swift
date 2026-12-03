@@ -11,7 +11,10 @@ struct TrackWorkspace: View {
     let browseProjects: () -> Void
     let browseTracks: () -> Void
     let importMedia: () -> Void
+    let linkMedia: () -> Void
     let exportCues: () -> Void
+    let exportCuePoints: (UUID?) -> Void
+    let exportFolder: () -> Void
     let openSettings: () -> Void
     @State private var editingCue: Cue?
     @State private var showsTrackSettings = false
@@ -191,7 +194,12 @@ struct TrackWorkspace: View {
                 Button("Project tracks", systemImage: "music.note.list", action: browseTracks)
                 Button("Import media", systemImage: "plus", action: importMedia)
                     .disabled(store.isImporting || store.needsRecovery)
+                if track.cuePointsCSV != nil {
+                    Button(track.mediaFilename == nil ? "Link Media…" : "Relink Media…", systemImage: "link", action: linkMedia)
+                        .disabled(store.isImporting)
+                }
                 Button("Export cue sheet", systemImage: "square.and.arrow.up", action: exportCues)
+                CuePointsExportMenu(selectedTrack: track.id, exportCSV: exportCuePoints, exportFolder: exportFolder)
                 Button("Settings", systemImage: "gearshape", action: openSettings)
             } label: {
                 Image(systemName: "ellipsis").font(.headline)
@@ -487,7 +495,7 @@ struct TrackWorkspace: View {
                         .background(CueTheme.accent, in: Capsule())
                 }
                 .accessibilityLabel(playback.playAfterPreparation ? "Cancel pending playback" : (playback.isPlaying ? "Pause" : "Play"))
-                .disabled(playback.isAwaitingDownload)
+                .disabled(playback.isAwaitingDownload || (track.cuePointsCSV != nil && track.mediaFilename == nil))
                 Button { playback.step(frames: 1) } label: {
                     Image(systemName: "forward.frame.fill").frame(width: 44, height: 46)
                 }
@@ -502,6 +510,11 @@ struct TrackWorkspace: View {
             if playback.isPreparing {
                 ProgressView(value: playback.preparationProgress)
                     .accessibilityLabel("Preparing routed audio")
+            }
+            if track.cuePointsCSV != nil && track.mediaFilename == nil {
+                Button("Link Media…", systemImage: "link", action: linkMedia)
+                    .disabled(store.isImporting)
+                    .accessibilityIdentifier("linkCuePointsMedia")
             }
             if let status = handoff.selectedMediaStatus {
                 HStack(spacing: 8) {
@@ -659,6 +672,10 @@ struct TrackWorkspace: View {
             return
         }
         guard let url = store.mediaURL(for: track) else {
+            if track.cuePointsCSV != nil && track.mediaFilename == nil {
+                waveformError = "No media linked"
+                return
+            }
             waveformError = "Media unavailable"
             DebugLog.shared.record("waveform", "mediaMissing", details: context)
             return

@@ -361,6 +361,27 @@ final class ProjectHandoffSync: ObservableObject {
         log.record("sync", "project_created", details: ["trigger": "user"])
     }
 
+    @discardableResult
+    func importCuePoints(_ candidate: ShowProject, in folderID: UUID? = nil, mediaFolder: URL? = nil) async throws -> [String] {
+        guard let store else { throw ProjectHandoffError.invalidManifest }
+        try leaveCurrentProject()
+        let notices = try await store.importCuePoints(candidate, in: folderID, mediaFolder: mediaFolder)
+        active = nil
+        checkpointProject = nil
+        checkpointMark = nil
+        conflicts = []
+        conflictCount = 0
+        position = defaultPosition(in: store)
+        restorePlayback(defaultPosition(in: store))
+        markDirty(store.project.id)
+        // Import is already committed. A transient checkpoint failure belongs
+        // to sync and must not invite a second import of the same show.
+        do { _ = try checkpoint() } catch { failure(error, phase: "import_checkpoint") }
+        updateChoices()
+        if enabled { immediate("cuepoints_import") }
+        return notices
+    }
+
     @discardableResult func createFolder(named name: String) async throws -> UUID {
         guard let store else { throw LocalLibraryError.noSelection }
         let id = try store.createFolder(named: name)

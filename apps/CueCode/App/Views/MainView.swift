@@ -11,6 +11,11 @@ struct MainView: View {
     @StateObject private var diagnostics = DebugReportSettings()
     @StateObject private var handoff = ProjectHandoffSync()
     @State private var showsImporter = false
+    @State private var fileAction = WorkspaceFileAction.addMedia(nil)
+    @State private var fileProgress: String?
+    @State private var fileNotice: String?
+    @State private var importNotices: String?
+    @State private var cuePointsReview: CuePointsImportRequest?
     @State private var importSettings: ImportedTrack?
     @State private var showsRename = false
     @State private var showsAbout = false
@@ -36,7 +41,7 @@ struct MainView: View {
                     ProjectLibraryView(path: $projectFolderPath, openWorkspace: {
                         showsTracks = false
                         showsProjects = false
-                    }, openSettings: { showsSettings = true })
+                    }, openSettings: { showsSettings = true }, importCuePoints: { chooseFile(.cuePointsCSV($0)) })
                 } else {
                     ZStack {
                         HStack(spacing: 0) {
@@ -54,7 +59,10 @@ struct MainView: View {
                                     } else {
                                         showsTracks = true
                                     }
-                                }, importMedia: { showsImporter = true }, exportCues: exportCSV, openSettings: { showsSettings = true })
+                                }, importMedia: { chooseFile(.addMedia(store.activeProjectID)) },
+                                linkMedia: { chooseFile(.linkMedia(store.project.id, track.id)) },
+                                exportCues: exportCSV, exportCuePoints: exportCuePointsCSV,
+                                exportFolder: { chooseFile(.exportFolder(store.project.id)) }, openSettings: { showsSettings = true })
                             }
                         }
                         .accessibilityHidden(presentsTracks)
@@ -71,10 +79,10 @@ struct MainView: View {
         }
         .environmentObject(handoff)
         .overlay(alignment: .top) {
-            if store.isImporting && !showsTracks {
-                ProgressView("Checking imported media…")
+            if let progress = fileProgress ?? (store.isImporting && !showsTracks ? "Checking imported media…" : nil) {
+                ProgressView(progress)
                     .padding(10).background(.regularMaterial, in: Capsule())
-                    .accessibilityLabel("Importing media and checking audio channels")
+                    .accessibilityLabel(progress)
                     .allowsHitTesting(false)
             }
         }
@@ -134,27 +142,27 @@ struct MainView: View {
         .onChange(of: playback.isPlaying) { _, playing in
             UIApplication.shared.isIdleTimerDisabled = playing && scenePhase == .active
         }
-        .fileImporter(
-            isPresented: $showsImporter,
-            allowedContentTypes: [.audio, .movie],
-            allowsMultipleSelection: false
-        ) { result in
-            switch result {
+        .fileImporter(isPresented: $showsImporter, allowedContentTypes: fileAction.types, allowsMultipleSelection: false) {
+            switch $0 {
             case .success(let urls):
-                if let url = urls.first {
-                    Task {
-                        if let imported = await store.importMedia(url: url) {
-                            showsTracks = false
-                            importSettings = imported
-                        }
-                    }
-                }
+                if let url = urls.first { handleFile(url, action: fileAction) }
             case .failure(let error):
                 DebugLog.shared.record("import", "picker_failed", details: diagnosticErrorFields(error))
                 store.errorMessage = error.localizedDescription
             }
         } onCancellation: {
             DebugLog.shared.record("import", "picker_cancelled")
+        }
+        .sheet(item: $cuePointsReview, onDismiss: {
+            if let importNotices { fileNotice = importNotices; self.importNotices = nil }
+        }) { request in
+            CuePointsImportView(request: request) { project, folder, mediaFolder in
+                let notices = try await handoff.importCuePoints(project, in: folder, mediaFolder: mediaFolder)
+                if !notices.isEmpty { importNotices = notices.joined(separator: "\n") }
+                cuePointsReview = nil
+                showsTracks = false
+                showsProjects = false
+            }
         }
         .sheet(item: $exportItem) { item in ShareSheet(url: item.url) }
         .sheet(isPresented: $showsAbout) { AboutView() }
@@ -190,15 +198,16 @@ struct MainView: View {
             Text("This removes the track and its cue list from this project. Your original imported file stays in Files.")
         }
         .alert("CodeCues", isPresented: Binding(
-            get: { store.errorMessage != nil || playback.errorMessage != nil },
-            set: { if !$0 { store.errorMessage = nil; playback.errorMessage = nil } }
+            get: { store.errorMessage != nil || playback.errorMessage != nil || fileNotice != nil },
+            set: { if !$0 { store.errorMessage = nil; playback.errorMessage = nil; fileNotice = nil } }
         )) {
             Button("OK", role: .cancel) {
                 store.errorMessage = nil
                 playback.errorMessage = nil
+                fileNotice = nil
             }
         } message: {
-            Text(store.errorMessage ?? playback.errorMessage ?? "")
+            Text(store.errorMessage ?? playback.errorMessage ?? fileNotice ?? "")
         }
     }
 
@@ -225,9 +234,7 @@ struct MainView: View {
                     }
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
-                            Button("Import audio or video", systemImage: "plus") {
-                                showsImporter = true
-                            }
+                            Button("Import audio or video", systemImage: "plus") { chooseFile(.addMedia(store.activeProjectID)) }
                             Button("Rename project", systemImage: "pencil") {
                                 showName = store.project.name
                                 showsRename = true
@@ -235,6 +242,8 @@ struct MainView: View {
                             Button("Export cue sheet", systemImage: "square.and.arrow.up") {
                                 exportCSV()
                             }
+                            CuePointsExportMenu(selectedTrack: store.selectedTrackID, exportCSV: exportCuePointsCSV,
+                                                exportFolder: { chooseFile(.exportFolder(store.project.id)) })
                             Button("Settings", systemImage: "gearshape") { showsSettings = true }
                             Button("About CodeCues", systemImage: "info.circle") {
                                 showsAbout = true
@@ -285,6 +294,11 @@ struct MainView: View {
                     }
                     .buttonStyle(.plain)
                     .contextMenu {
+                        if track.cuePointsCSV != nil {
+                            Button(track.mediaFilename == nil ? "Link Media…" : "Relink Media…", systemImage: "link") {
+                                chooseFile(.linkMedia(store.project.id, track.id))
+                            }
+                        }
                         Button("Remove track", systemImage: "trash", role: .destructive) {
                             trackToDelete = track
                         }
@@ -294,7 +308,7 @@ struct MainView: View {
                     store.moveTrack(fromOffsets: source, toOffset: destination)
                 }
                 Button {
-                    showsImporter = true
+                    chooseFile(.addMedia(store.activeProjectID))
                 } label: {
                     Label(store.isImporting ? "Importing…" : "Import media", systemImage: "plus.circle.fill")
                 }
@@ -305,9 +319,66 @@ struct MainView: View {
         .disabled(store.isImporting)
     }
 
+    private func chooseFile(_ action: WorkspaceFileAction) {
+        guard !showsImporter, fileProgress == nil, !store.isImporting else { return }
+        fileAction = action
+        showsImporter = true
+    }
+
+    private func handleFile(_ url: URL, action: WorkspaceFileAction) {
+        Task {
+            defer { fileProgress = nil }
+            do {
+                switch action {
+                case .cuePointsCSV(let folder):
+                    fileProgress = "Reading CuePoints CSV…"
+                    let document = try await store.readCuePointsFile(url)
+                    cuePointsReview = CuePointsImportRequest(document: document,
+                        suggestedName: url.deletingPathExtension().lastPathComponent, folderID: folder)
+                case .addMedia(let project):
+                    guard project == store.activeProjectID else { throw LocalLibraryError.noSelection }
+                    if let imported = await store.importMedia(url: url) {
+                        showsTracks = false
+                        importSettings = imported
+                    }
+                case .linkMedia(let project, let track):
+                    guard project == store.activeProjectID else { throw LocalLibraryError.noSelection }
+                    fileProgress = "Linking media…"
+                    let linked = try await store.linkCuePointsMedia(url: url, to: track)
+                    fileNotice = linked.notice ?? "Media linked to “" + linked.track.name + "”."
+                case .exportFolder(let project):
+                    guard project == store.activeProjectID else { throw LocalLibraryError.noSelection }
+                    fileProgress = "Exporting CuePoints folder…"
+                    let saved = try await store.exportCuePointsFolder(to: url)
+                    fileNotice = "Saved “" + saved.lastPathComponent + "” in “" + url.lastPathComponent + "”."
+                }
+            } catch { store.errorMessage = error.localizedDescription }
+        }
+    }
+
+    private func exportCuePointsCSV(_ trackID: UUID?) {
+        do { exportItem = ExportItem(url: try store.exportCuePointsCSV(trackID: trackID)) }
+        catch { store.errorMessage = error.localizedDescription }
+    }
+
     private func exportCSV() {
         do { exportItem = ExportItem(url: try store.exportCSV()) }
         catch { store.errorMessage = error.localizedDescription }
+    }
+}
+
+private enum WorkspaceFileAction {
+    case addMedia(UUID?)
+    case linkMedia(UUID, UUID)
+    case cuePointsCSV(UUID?)
+    case exportFolder(UUID)
+
+    var types: [UTType] {
+        switch self {
+        case .addMedia, .linkMedia: [.audio, .movie]
+        case .cuePointsCSV: [.commaSeparatedText]
+        case .exportFolder: [.folder]
+        }
     }
 }
 

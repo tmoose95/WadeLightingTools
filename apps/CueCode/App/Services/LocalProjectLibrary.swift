@@ -154,8 +154,77 @@ struct LocalProjectLibrary {
         return result
     }
 
+    private struct PendingImport: Codable {
+        let id: UUID
+        let previous: LocalProjectSelection
+    }
+
+    private var importJournal: URL { folder.appendingPathComponent("pending-cuepoints-import.json") }
+
+    /// The document is the commit point. A crash before it exists rolls back the
+    /// selection, the folder assignment and any promoted media at the next open.
+    func installImportedProject(_ project: ShowProject, in folderID: UUID?, stagedMediaDirectory: URL?)
+        throws -> (entry: LocalProjectEntry, organization: ProjectOrganization, selection: LocalProjectSelection) {
+        try Self.organizationLock.withLock {
+            try recoverInterruptedImport()
+            _ = try project.validated()
+            let destination = documentURL(project.id)
+            guard !files.fileExists(atPath: destination.path) else { throw CocoaError(.fileWriteFileExists) }
+            let current = try loadOrganization()
+            guard !current.deletedProjectIDs.contains(project.id) else { throw ProjectOrganizationError.deletedProject }
+            var organized = current
+            if let folderID { try organized.moveProject(project.id, to: folderID) }
+            let previous = try read(LocalProjectSelection.self, from: selectionURL)
+            var next = filtered(previous, deleting: organized.deletedProjectIDs)
+            next.activeID = project.id
+            next.tracks[project.id.uuidString] = project.tracks.first?.id
+            let owned = handoffFolder.appendingPathComponent(project.id.uuidString, isDirectory: true)
+            guard !files.fileExists(atPath: owned.path) else { throw CocoaError(.fileWriteFileExists) }
+            try JSONEncoder().encode(PendingImport(id: project.id, previous: previous)).write(to: importJournal, options: .atomic)
+            do {
+                if let stagedMediaDirectory {
+                    try files.createDirectory(at: owned, withIntermediateDirectories: true)
+                    try files.moveItem(at: stagedMediaDirectory, to: owned.appendingPathComponent("Media", isDirectory: true))
+                }
+                if current != organized { try JSONEncoder().encode(organized).write(to: organizationURL, options: .atomic) }
+                try JSONEncoder().encode(next).write(to: selectionURL, options: .atomic)
+                let now = Date()
+                let entry = try writeDocument(project, createdAt: now, updatedAt: now)
+                // If deletion fails, the committed document lets recovery finish safely.
+                try? files.removeItem(at: importJournal)
+                return (entry, organized, next)
+            } catch {
+                try recoverInterruptedImport()
+                throw error
+            }
+        }
+    }
+
+    private func recoverInterruptedImport() throws {
+        let pending: PendingImport
+        do { pending = try read(PendingImport.self, from: importJournal) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return }
+        do {
+            _ = try files.attributesOfItem(atPath: documentURL(pending.id).path)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            var org = try loadOrganization()
+            let before = org
+            org.discardUnpublishedMembership(for: pending.id)
+            if org != before { try JSONEncoder().encode(org).write(to: organizationURL, options: .atomic) }
+            let selected = try read(LocalProjectSelection.self, from: selectionURL)
+            if selected.activeID == pending.id {
+                let previous = filtered(pending.previous, deleting: org.deletedProjectIDs)
+                try JSONEncoder().encode(previous).write(to: selectionURL, options: .atomic)
+            }
+            let owned = handoffFolder.appendingPathComponent(pending.id.uuidString)
+            if files.fileExists(atPath: owned.path) { try files.removeItem(at: owned) }
+        }
+        try files.removeItem(at: importJournal)
+    }
+
     func load() throws -> Contents {
         try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Self.organizationLock.withLock { try recoverInterruptedImport() }
         let deleted = try loadOrganization().deletedProjectIDs
         reclaim(deleted: deleted)
         var unreadable = 0

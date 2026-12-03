@@ -4,7 +4,7 @@ Native iPhone and iPad programming workspace by Aaron Wade / WadeLightingTools.
 
 CodeCues is for breaking down tracks, placing programming cues, and playing media with configurable LTC timecode and audio routing. It uses an original interface and implementation inspired by the workflow discussed for CuePoints.
 
-**Version 0.5.0 (7).** The app targets iOS and iPadOS 17 and later. Use Xcode 27.1 or later to build with the Duo layout APIs.
+**Version 0.6.0 (9).** The app targets iOS and iPadOS 17 and later. Use Xcode 27.1 or later to build with the Duo layout APIs.
 
 ## Generator
 
@@ -85,6 +85,25 @@ After reconnecting an interface, open **Audio outputs** and check its jack assig
 - A fresh installation starts with an empty library. Existing practice projects and their edits remain available after updating.
 
 There are no console command, OSC firing, GO, show-calling, or show-operation features.
+
+## Exchange cue lists with CuePoints
+
+1. In CuePoints on the Mac, choose **File → Export → Spreadsheet**, select the tracks and cue types, choose **Single Cuelist** and **CSV**, and export. To bring recordings along, use **File → Save As Bundle** in an empty folder. The bundle contains a sibling folder named `CP_Media_Bundle`.
+2. In CodeCues, open **Projects → Import CuePoints CSV**. Select the CSV, name the new project, and review its tracks. The Generic export omits the frame rate and music start. Enter the timecode of each track’s first media frame, which can precede its first cue. CodeCues also accepts the CuePoints Full Export column names and reads the supplied frame rates.
+3. To attach recordings, choose the bundle folder or its `CP_Media_Bundle` folder during review. CodeCues copies unique filename matches into the project. You can import cues with media missing and use **Link Media** on a track later. CodeCues supports 24, 25 and 30 fps non-drop-frame.
+4. After editing, open **Export for CuePoints**. **Current Track CSV** prepares one track for the desktop importer. **Whole Project CSV** includes cue rows from across the project. **Export Folder with Media** saves both forms, the available recordings, and a **Track List.csv** with track order, frame rates, music starts and corresponding filenames. Existing exports keep their own folders.
+5. In CuePoints, select the destination track with the same music start and use **File → Import CuePoints From File → To Current Track Comma Separated**. Choose its individual sheet. In **Match Columns**, set the frame rate and review the mappings below. Leave **Rename track on import** off to retain the destination name. **Merge** adds the returned cues alongside the existing ones. **Replace** replaces that track’s cue list.
+
+| CuePoints import field | Generic heading | Full Export heading |
+| --- | --- | --- |
+| Timecode | Position | Cue Point Position |
+| CuePoint type | Type | Marker Type |
+| Cue number | Cue No | Cue Point Lighting Cue Number |
+| Cue label | Label | Cue Point Label |
+| Cue note | Notes | Cue Point Notes |
+| Cue fade | Fade | Cue Point Split Fade Time |
+
+The exchange preserves the track names and cue data present in the source CSV, including cue numbering, absolute frame addresses, labels, notes, marker types and supplied fade fields. A CuePoints export can omit tracks with no cue rows. Its native project settings and secondary media references are outside the CSV. CodeCues does not read or write native `.cptsp` projects.
 
 ## Debug reports during testing
 

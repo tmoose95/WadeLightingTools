@@ -6,6 +6,7 @@ struct ProjectLibraryView: View {
     @Binding var path: [UUID]
     let openWorkspace: () -> Void
     let openSettings: () -> Void
+    let importCuePoints: (UUID?) -> Void
 
     @State private var nameRequest: LibraryNameRequest?
     @State private var moving: LibraryItem?
@@ -112,6 +113,11 @@ struct ProjectLibraryView: View {
         .navigationTitle(folder?.name ?? "Projects")
         .refreshable { await handoff.refreshProjects() }
         .toolbar {
+            ToolbarItem(placement: .bottomBar) {
+                Button("Import CuePoints CSV", systemImage: "square.and.arrow.down") { importCuePoints(folder?.id) }
+                    .accessibilityIdentifier("importCuePointsCSV")
+                    .disabled(store.needsRecovery || store.isImporting || busy)
+            }
             if folder == nil {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Settings", systemImage: "gearshape", action: openSettings)

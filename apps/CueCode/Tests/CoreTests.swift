@@ -107,6 +107,22 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue(csv.hasSuffix("\r\n"))
     }
 
+    func testUSBOutputExpansionKeepsSavedPatchThroughDisconnectAndReconnect() {
+        var routing = AudioRouting.tcRight
+        routing.includeConnectedOutputs(6)
+        XCTAssertEqual(routing.channels, [.audioMono, .ltc, .mute, .mute, .mute, .mute])
+        routing.channels = [.mute, .audioLeft, .audioRight, .mute, .ltc, .mute]
+        let saved = routing
+        for count in [0, 2, 6] {
+            routing.includeConnectedOutputs(count)
+            XCTAssertEqual(routing, saved)
+        }
+        routing.includeConnectedOutputs(128)
+        XCTAssertEqual(routing.channels.count, 64)
+        XCTAssertEqual(Array(routing.channels.prefix(6)), saved.channels)
+        XCTAssertTrue(routing.channels.dropFirst(6).allSatisfy { $0 == .mute })
+    }
+
     func testRoutingGeneratorAndStripeSelectionSemantics() throws {
         var routing = AudioRouting.tcRight
         XCTAssertTrue(routing.generatorEnabled)

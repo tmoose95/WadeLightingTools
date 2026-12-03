@@ -2,10 +2,16 @@ import SwiftUI
 import UIKit
 
 enum CueTheme {
-    static let background = Color(red: 0.055, green: 0.064, blue: 0.080)
-    static let panel = Color(red: 0.090, green: 0.103, blue: 0.125)
-    static let accent = Color(red: 1.0, green: 0.72, blue: 0.31)
-    static let muted = Color(red: 0.55, green: 0.60, blue: 0.67)
+    static let background = Color(red: 0.048, green: 0.095, blue: 0.140)
+    static let panel = Color(red: 0.086, green: 0.147, blue: 0.198)
+    static let accent = Color(red: 1.0, green: 0.75, blue: 0.38)
+    static let trace = Color(red: 0.39, green: 0.87, blue: 0.82)
+    static let muted = Color(red: 0.66, green: 0.74, blue: 0.79)
+    static let line = Color.white.opacity(0.10)
+    static let backdrop = LinearGradient(
+        colors: [Color(red: 0.11, green: 0.22, blue: 0.29), background],
+        startPoint: .topLeading, endPoint: .bottomTrailing
+    )
 }
 
 extension CueKind {
@@ -22,12 +28,17 @@ extension CueKind {
 
 struct Panel<Content: View>: View {
     private let content: Content
-    init(@ViewBuilder content: () -> Content) { self.content = content() }
+    private let inset: CGFloat
+    init(inset: CGFloat = 14, @ViewBuilder content: () -> Content) {
+        self.inset = inset
+        self.content = content()
+    }
     var body: some View {
         content
-            .padding(16)
+            .padding(inset)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(CueTheme.panel, in: RoundedRectangle(cornerRadius: 20))
+            .background(CueTheme.panel, in: RoundedRectangle(cornerRadius: 17))
+            .overlay { RoundedRectangle(cornerRadius: 17).strokeBorder(CueTheme.line) }
     }
 }
 

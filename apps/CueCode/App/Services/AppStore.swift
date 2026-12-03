@@ -7,7 +7,12 @@ import Foundation
 @MainActor
 final class AppStore: ObservableObject {
     @Published private(set) var project: ShowProject
-    @Published var selectedTrackID: UUID?
+    @Published var selectedTrackID: UUID? {
+        didSet {
+            guard selectedTrackID != oldValue else { return }
+            DebugLog.shared.record("project", "track_selected", details: ["trackID": selectedTrackID?.uuidString ?? "none"])
+        }
+    }
     @Published var errorMessage: String?
     @Published private(set) var isImporting = false
     @Published private(set) var needsRecovery = false
@@ -39,7 +44,9 @@ final class AppStore: ObservableObject {
                     let data = try Data(contentsOf: projectURL)
                     project = try JSONDecoder().decode(ShowProject.self, from: data).validated()
                     selectedTrackID = project.tracks.first?.id
+                    DebugLog.shared.record("project", "opened", details: ["tracks": String(project.tracks.count)])
                 } catch {
+                    DebugLog.shared.record("project", "open_failed", details: diagnosticErrorFields(error))
                     // Do not overwrite a damaged or newer-format project with demo data.
                     canPersist = false
                     needsRecovery = true
@@ -50,8 +57,10 @@ final class AppStore: ObservableObject {
             } else {
                 try installPracticeMedia()
                 try write(project)
+                DebugLog.shared.record("project", "practice_project_created")
             }
         } catch {
+            DebugLog.shared.record("project", "initialization_failed", details: diagnosticErrorFields(error))
             canPersist = false
             needsRecovery = true
             errorMessage = "CueCode could not prepare its local files. Your saved project has not been changed. "
@@ -79,7 +88,10 @@ final class AppStore: ObservableObject {
             frame: min(max(track.firstPlayableFrame, frame), track.durationFrames)
         )
         candidate.tracks[trackIndex].cues.append(cue)
-        return commit(candidate) ? cue : nil
+        return commit(candidate, action: "cue_added", details: [
+            "trackID": track.id.uuidString, "cueID": cue.id.uuidString,
+            "frame": String(cue.frame), "kind": kind.rawValue
+        ]) ? cue : nil
     }
 
     func updateCue(_ cue: Cue) {
@@ -87,21 +99,32 @@ final class AppStore: ObservableObject {
               let cueIndex = project.tracks[trackIndex].cues.firstIndex(where: { $0.id == cue.id }) else { return }
         var candidate = project
         candidate.tracks[trackIndex].cues[cueIndex] = cue
-        _ = commit(candidate)
+        _ = commit(candidate, action: "cue_edited", details: [
+            "trackID": project.tracks[trackIndex].id.uuidString, "cueID": cue.id.uuidString,
+            "frame": String(cue.frame), "kind": cue.kind.rawValue
+        ])
     }
 
     func deleteCue(_ id: UUID) {
         guard let trackIndex = selectedTrackIndex else { return }
         var candidate = project
         candidate.tracks[trackIndex].cues.removeAll { $0.id == id }
-        _ = commit(candidate)
+        _ = commit(candidate, action: "cue_deleted", details: [
+            "trackID": project.tracks[trackIndex].id.uuidString, "cueID": id.uuidString
+        ])
     }
 
     func updateTrack(_ track: ShowTrack) {
         guard let index = project.tracks.firstIndex(where: { $0.id == track.id }) else { return }
         var candidate = project
         candidate.tracks[index] = track
-        _ = commit(candidate)
+        _ = commit(candidate, action: "track_settings_saved", details: [
+            "trackID": track.id.uuidString, "fps": String(track.rate.nominalFPS),
+            "musicStartFrame": String(track.timecodeStartFrames), "preRollFrames": String(track.configuredPreRollFrames),
+            "generator": String(track.audioRouting.generatorEnabled), "sourceStripe": track.audioRouting.sourceStripe.rawValue,
+            "outputs": track.audioRouting.channels.map(\.rawValue).joined(separator: ","),
+            "musicGain": String(track.audioRouting.musicGain), "ltcGain": String(track.audioRouting.ltcGain)
+        ])
     }
 
     func renameProject(_ name: String) {
@@ -109,14 +132,14 @@ final class AppStore: ObservableObject {
         guard !trimmed.isEmpty else { return }
         var candidate = project
         candidate.name = trimmed
-        _ = commit(candidate)
+        _ = commit(candidate, action: "project_renamed")
     }
 
     func deleteTrack(_ id: UUID) {
         guard let index = project.tracks.firstIndex(where: { $0.id == id }) else { return }
         var candidate = project
         candidate.tracks.remove(at: index)
-        if commit(candidate), selectedTrackID == id {
+        if commit(candidate, action: "track_deleted", details: ["trackID": id.uuidString]), selectedTrackID == id {
             selectedTrackID = candidate.tracks.first?.id
         }
         // Media is deliberately retained: deleting a setlist row is not permission
@@ -132,7 +155,9 @@ final class AppStore: ObservableObject {
         for index in offsets.sorted(by: >) { candidate.tracks.remove(at: index) }
         let adjusted = destination - offsets.filter { $0 < destination }.count
         candidate.tracks.insert(contentsOf: moving, at: adjusted)
-        _ = commit(candidate)
+        _ = commit(candidate, action: "tracks_reordered", details: [
+            "sourceIndexes": offsets.map(String.init).joined(separator: ","), "destination": String(destination)
+        ])
     }
 
     /// Copies media without changing its channels. Playback routing is handled
@@ -140,10 +165,11 @@ final class AppStore: ObservableObject {
     func importMedia(url: URL) async {
         guard !isImporting else { return }
         guard canPersist else {
-            reportReadOnly()
+            reportReadOnly(action: "import")
             return
         }
         isImporting = true
+        DebugLog.shared.record("project", "import_started")
         defer { isImporting = false }
 
         let hasScope = url.startAccessingSecurityScopedResource()
@@ -210,13 +236,17 @@ final class AppStore: ObservableObject {
             try Task.checkCancellation()
             var candidate = project
             candidate.tracks.append(track)
-            if commit(candidate) {
+            if commit(candidate, action: "media_imported", details: [
+                "trackID": track.id.uuidString, "video": String(track.isVideo),
+                "durationFrames": String(track.durationFrames), "fps": String(rate.nominalFPS)
+            ]) {
                 didCommit = true
                 selectedTrackID = track.id
             }
         } catch is CancellationError {
-            // A cancelled selection leaves the previous project and media intact.
+            DebugLog.shared.record("project", "import_cancelled")
         } catch {
+            DebugLog.shared.record("project", "import_failed", details: diagnosticErrorFields(error))
             errorMessage = "The media was not imported. " + error.localizedDescription
         }
     }
@@ -232,6 +262,19 @@ final class AppStore: ObservableObject {
     }
 
     func exportCSV() throws -> URL {
+        do {
+            let url = try writeCSV()
+            DebugLog.shared.record("project", "csv_export_prepared", details: [
+                "tracks": String(project.tracks.count), "cues": String(project.tracks.reduce(0) { $0 + $1.cues.count })
+            ])
+            return url
+        } catch {
+            DebugLog.shared.record("project", "csv_export_failed", details: diagnosticErrorFields(error))
+            throw error
+        }
+    }
+
+    private func writeCSV() throws -> URL {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("CueCode-Exports", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -264,10 +307,12 @@ final class AppStore: ObservableObject {
             selectedTrackID = fresh.tracks.first?.id
             canPersist = true
             needsRecovery = false
+            DebugLog.shared.record("project", "recovered", details: ["backupCreated": String(recoveryName != nil)])
             errorMessage = recoveryName.map {
                 "Practice project opened. The previous file was preserved as \($0)."
             }
         } catch {
+            DebugLog.shared.record("project", "recovery_failed", details: diagnosticErrorFields(error))
             canPersist = false
             needsRecovery = true
             errorMessage = "Recovery could not finish. The previous project was not discarded. "
@@ -279,16 +324,22 @@ final class AppStore: ObservableObject {
         project.tracks.firstIndex { $0.id == selectedTrackID }
     }
 
-    private func commit(_ candidate: ShowProject) -> Bool {
+    private func commit(_ candidate: ShowProject, action: String, details: [String: String] = [:]) -> Bool {
         guard canPersist else {
-            reportReadOnly()
+            reportReadOnly(action: action)
             return false
         }
         do {
             try write(candidate)
             project = candidate
+            DebugLog.shared.record("project", action, details: details)
             return true
         } catch {
+            var failure = diagnosticErrorFields(error)
+            failure["operation"] = action
+            failure["trackID"] = details["trackID"]
+            failure["cueID"] = details["cueID"]
+            DebugLog.shared.record("project", "save_failed", details: failure)
             errorMessage = "Your change was not saved. The previous project is still intact. "
                 + error.localizedDescription
             return false
@@ -313,7 +364,8 @@ final class AppStore: ObservableObject {
         }
     }
 
-    private func reportReadOnly() {
+    private func reportReadOnly(action: String) {
+        DebugLog.shared.record("project", "read_only", details: ["operation": action])
         errorMessage = "Editing is paused to protect the saved project. Use Recover Practice Project to "
             + "make a recovery copy before starting a fresh practice project."
     }
@@ -329,4 +381,10 @@ final class AppStore: ObservableObject {
             }
         }
     }
+}
+
+/// Localized error descriptions and userInfo may contain media names or paths.
+func diagnosticErrorFields(_ error: Error) -> [String: String] {
+    let problem = error as NSError
+    return ["errorDomain": problem.domain, "errorCode": String(problem.code)]
 }

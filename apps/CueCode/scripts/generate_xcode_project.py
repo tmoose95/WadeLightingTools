@@ -53,6 +53,7 @@ def main() -> None:
     sources.append("CoreC/CueCodeLTC.c")
     support = [
         "App/Info.plist",
+        "App/PrivacyInfo.xcprivacy",
         "App/CueCode-Bridging-Header.h",
         "CoreC/include/CueCodeLTC.h",
         "App/Assets.xcassets",
@@ -92,7 +93,7 @@ def main() -> None:
             file_type = "sourcecode.c.c"
         elif path.endswith(".h"):
             file_type = "sourcecode.c.h"
-        elif path.endswith(".plist"):
+        elif path.endswith((".plist", ".xcprivacy")):
             file_type = "text.plist.xml"
         else:
             file_type = "folder.assetcatalog"
@@ -105,6 +106,7 @@ def main() -> None:
             source_build_files.append(add("build:" + path, "PBXBuildFile", fileRef=reference))
 
     asset_build = add("build:assets", "PBXBuildFile", fileRef=file_refs["App/Assets.xcassets"])
+    privacy_build = add("build:privacy", "PBXBuildFile", fileRef=file_refs["App/PrivacyInfo.xcprivacy"])
     product = add(
         "product", "PBXFileReference", explicitFileType="wrapper.application",
         includeInIndex=0, path="CueCode.app", sourceTree="BUILT_PRODUCTS_DIR",
@@ -133,7 +135,7 @@ def main() -> None:
     )
     resources_phase = add(
         "phase:Resources", "PBXResourcesBuildPhase", buildActionMask=2147483647,
-        files=[asset_build], runOnlyForDeploymentPostprocessing=0,
+        files=[asset_build, privacy_build], runOnlyForDeploymentPostprocessing=0,
     )
 
     project_settings = {
@@ -151,16 +153,17 @@ def main() -> None:
         "SWIFT_VERSION": "5.0",
     }
     target_settings = {
+        "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
         "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
         "CODE_SIGN_STYLE": "Automatic",
-        "CURRENT_PROJECT_VERSION": "1",
+        "CURRENT_PROJECT_VERSION": "2",
         "DEVELOPMENT_TEAM": "",
         "ENABLE_PREVIEWS": "YES",
         "GENERATE_INFOPLIST_FILE": "NO",
         "HEADER_SEARCH_PATHS": ["$(inherited)", "$(SRCROOT)/CoreC/include"],
         "INFOPLIST_FILE": "App/Info.plist",
         "LD_RUNPATH_SEARCH_PATHS": ["$(inherited)", "@executable_path/Frameworks"],
-        "MARKETING_VERSION": "0.1.0",
+        "MARKETING_VERSION": "0.2.0",
         "PRODUCT_BUNDLE_IDENTIFIER": "com.wadelightingtools.CueCode",
         "PRODUCT_NAME": "$(TARGET_NAME)",
         "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator",

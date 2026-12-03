@@ -6,9 +6,9 @@ public enum OutputSignal: String, Codable, CaseIterable, Identifiable, Sendable 
     public var displayName: String {
         switch self {
         case .mute: return "Mute"
-        case .audioLeft: return "Audio left"
-        case .audioRight: return "Audio right"
-        case .audioMono: return "Audio mono"
+        case .audioLeft: return "Audio Left"
+        case .audioRight: return "Audio Right"
+        case .audioMono: return "Audio Mono"
         case .ltc: return "LTC"
         }
     }
@@ -19,9 +19,9 @@ public enum StripedChannel: String, Codable, CaseIterable, Identifiable, Sendabl
     public var id: String { rawValue }
     public var displayName: String {
         switch self {
-        case .none: return "No timecode in file"
-        case .left: return "Timecode on left"
-        case .right: return "Timecode on right"
+        case .none: return "No Timecode"
+        case .left: return "TC on Left"
+        case .right: return "TC on Right"
         }
     }
 }
@@ -38,6 +38,7 @@ public enum AudioRoutingError: Error, LocalizedError, Equatable {
 }
 
 public struct AudioRouting: Codable, Equatable, Sendable {
+    public static let maximumOutputChannels = 64
     public var channels: [OutputSignal]
     public var musicGain: Float
     public var ltcGain: Float
@@ -74,6 +75,13 @@ public struct AudioRouting: Codable, Equatable, Sendable {
     public mutating func selectSourceStripe(_ channel: StripedChannel) {
         sourceStripe = channel
         if channel != .none { generatorEnabled = false }
+    }
+
+    /// A newly available physical output starts silent. Disconnecting a device
+    /// keeps its patch so reconnecting it restores the assigned jack numbers.
+    public mutating func includeConnectedOutputs(_ count: Int) {
+        let extra = min(count, Self.maximumOutputChannels) - channels.count
+        if extra > 0 { channels.append(contentsOf: repeatElement(.mute, count: extra)) }
     }
 
     private enum CodingKeys: String, CodingKey {

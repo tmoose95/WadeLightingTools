@@ -74,11 +74,13 @@ struct CueEditorSheet: View {
                 if position > track.durationFrames { position -= track.rate.framesPerDay }
             }
             guard position >= -track.configuredPreRollFrames, position <= track.durationFrames else {
+                DebugLog.shared.record("validation", "cue_rejected", details: ["reason": "outside_track_range"])
                 validationError = "That timecode is outside this track and its configured pre-roll."
                 return
             }
             guard !number.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                DebugLog.shared.record("validation", "cue_rejected", details: ["reason": "missing_number_or_label"])
                 validationError = "Enter a cue number and label."
                 return
             }
@@ -90,7 +92,10 @@ struct CueEditorSheet: View {
             cue.note = note
             onSave(cue)
             dismiss()
-        } catch { validationError = error.localizedDescription }
+        } catch {
+            DebugLog.shared.record("validation", "cue_rejected", details: diagnosticErrorFields(error))
+            validationError = error.localizedDescription
+        }
     }
 }
 
@@ -132,25 +137,13 @@ struct TrackSettingsSheet: View {
                     Text("Selecting timecode on the left or right automatically turns the generator off. That recorded channel is excluded from the music outputs.")
                 }
                 Section {
-                    Toggle(isOn: $routing.generatorEnabled) {
-                        HStack {
-                            Label("Generator", systemImage: "waveform.path")
-                            Spacer()
-                            Text(routing.generatorEnabled ? "ON" : "OFF")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(routing.generatorEnabled ? CueTheme.accent : .secondary)
-                        }
-                    }
-                    .tint(CueTheme.accent)
-                    Text(generatorStatus).font(.footnote).foregroundStyle(.secondary)
-                } header: { Text("LTC generator") }
-                Section {
                     LabeledContent("Music starts at") {
-                        TextField("01:00:00:00", text: $start)
+                        TextField("HH:MM:SS:FF", text: $start)
                             .font(.system(.body, design: .monospaced))
                             .multilineTextAlignment(.trailing)
                             .autocorrectionDisabled().textInputAutocapitalization(.never)
                             .frame(minWidth: 140)
+                            .accessibilityLabel("Music starts at")
                     }
                     Picker("Frame rate", selection: $rate) {
                         ForEach(FrameRate.allCases) { option in Text(option.displayName).tag(option) }
@@ -164,7 +157,6 @@ struct TrackSettingsSheet: View {
                             Text("3 sec").tag(3)
                         }
                         .pickerStyle(.segmented)
-                        .disabled(!routing.generatorEnabled)
                     }
                     .padding(.vertical, 4)
                     if routing.generatorEnabled, let offset = try? Timecode.parse(start, rate: rate) {
@@ -175,7 +167,7 @@ struct TrackSettingsSheet: View {
                 } header: { Text("Timecode & pre-roll") } footer: {
                     Text(routing.generatorEnabled
                          ? "The starting timecode belongs to the first audio sample. Pre-roll runs LTC before that point with silent music. Zero seconds disables pre-roll."
-                         : "Pre-roll is inactive while the generator is off. For recorded LTC, enter the file's actual starting timecode and frame rate; this version does not decode them automatically.")
+                         : "Pre-roll takes effect when you turn on Generator in the workspace. For recorded LTC, enter the file’s start timecode and frame rate.")
                 }
                 Section {
                     Text("24, 25, and 30 fps non-drop formats are supported in this version.")
@@ -199,21 +191,11 @@ struct TrackSettingsSheet: View {
         }
     }
 
-    private var generatorStatus: String {
-        if routing.generatorEnabled {
-            return routing.sourceStripe == .none
-                ? "Generate LTC from the start timecode below."
-                : "Generate new LTC in place of the recorded stripe."
-        }
-        return routing.sourceStripe == .none
-            ? "Audio only. No timecode is generated or passed through."
-            : "Pass through the file's recorded LTC. No timecode is generated."
-    }
-
     private func save() {
         do {
             let offset = try Timecode.parse(start, rate: rate)
             guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                DebugLog.shared.record("validation", "track_settings_rejected", details: ["reason": "empty_name"])
                 validationError = "Enter a track name."
                 return
             }
@@ -236,6 +218,9 @@ struct TrackSettingsSheet: View {
             try ShowProject(tracks: [track]).validated()
             onSave(track)
             dismiss()
-        } catch { validationError = error.localizedDescription }
+        } catch {
+            DebugLog.shared.record("validation", "track_settings_rejected", details: diagnosticErrorFields(error))
+            validationError = error.localizedDescription
+        }
     }
 }

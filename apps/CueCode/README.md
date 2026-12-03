@@ -4,21 +4,21 @@ Native iPhone programming workspace by Aaron Wade / WadeLightingTools.
 
 CueCode is for breaking down tracks, placing programming cues, and playing media with configurable LTC timecode and audio routing. It uses an original interface and implementation inspired by the workflow discussed for CuePoints.
 
-**Development build 0.1.** Built and run on the iPhone Duo simulator with Xcode 27.3. The app target supports iOS 17 and later. Installing it on a physical phone requires development signing. Wired output, console lock, and reference-video alignment remain hardware checks.
+**Development build 0.2.0 (2).** The app targets iOS 17 and later. Use Xcode 27.1 or later to build with the Duo layout APIs. Physical installation requires development signing.
 
 ## Generator
 
-The same **Generator On/Off** state is available as a button in the workspace and as a switch in **Track & TC**. The workspace button pauses output and applies the change immediately; settings drafts apply when saved.
+Use the **Generator ON/OFF** switch in the workspace. It pauses playback and applies the change to the selected track. In **Track & TC**, choose the recorded timecode channel, edit the music start address and frame rate, or set pre-roll. Tap **Save** to apply those settings.
 
 | File selection | Generator | LTC signal |
 | --- | --- | --- |
-| No timecode in file | On | Generate LTC using the track's start timecode and frame rate |
-| No timecode in file | Off | No timecode; LTC-assigned outputs are silent |
-| Timecode on left | Automatically turns Off | Pass through the recorded left channel |
-| Timecode on right | Automatically turns Off | Pass through the recorded right channel |
+| No Timecode | On | Generate LTC using the track's start timecode and frame rate |
+| No Timecode | Off | Silence on every LTC-assigned output |
+| TC on Left | Automatically turns Off | Pass through the recorded left channel |
+| TC on Right | Automatically turns Off | Pass through the recorded right channel |
 | A stripe is selected, then Generator is manually turned On | On | Generate new LTC instead of passing through the stripe |
 
-Selecting a recorded LTC channel always excludes that channel from the music mix, including when generated LTC overrides it. Selecting “No timecode in file” preserves the current generator switch; it does not unexpectedly turn generation back on.
+Selecting a recorded LTC channel excludes that channel from the music mix, even when you turn the generator back on. Selecting **No Timecode** preserves the current generator setting.
 
 This version relies on the user's declaration of the source stripe. It does not automatically decode recorded LTC or detect its start address and frame rate. Enter those values to match the file so cue labels remain correct.
 
@@ -28,7 +28,7 @@ This version relies on the user's declaration of the source stripe. It does not 
 
 Pre-roll has exactly four options: **0, 1, 2, or 3 seconds**. Zero disables it. Pre-roll is active only while the generator is on. The remembered choice remains when the generator is switched off.
 
-For example, a start of **01:00:00:00** with three-second pre-roll produces:
+At **25 fps non-drop**, a music start of **01:00:00:00** with three seconds of pre-roll puts 75 LTC frames before the first music sample.
 
 | Point | Generated timecode | Music |
 | --- | --- | --- |
@@ -64,6 +64,7 @@ Active LTC requires a wired route. Built-in speakers and wireless routes are blo
 - Native SwiftUI navigation adapts to the available window size.
 - Compact layout stacks timeline, cue buttons, and cue list.
 - Wider layout places the cue list beside media and timeline.
+- A partially open Duo can place the monitor and editing controls on opposite sides of the hinge.
 - Import one audio or video file per track through Files.
 - Zoom, seek, and step through the decoded music waveform. Selecting a recorded stripe excludes that channel from the waveform and the music mix.
 - Mark Lighting, Video, Audio, Stage, or Note cues while playing.
@@ -75,6 +76,14 @@ Active LTC requires a wired route. Built-in speakers and wireless routes are blo
 - Use an original 96-second, 120 BPM practice track generated locally on first launch.
 
 There are no console command, OSC firing, GO, show-calling, or show-operation features.
+
+## Debug reports during testing
+
+Open the workspace’s **…** menu, choose **Settings**, then tap **Save Debug Report**. In Files, select **iCloud Drive → Documents → ChatGPT → CueCode**. The first save creates a JSON file and links it to this installation. Leave **Automatically update report** enabled to update that same file after each group of events. Settings shows the linked filename and the time of the last successful write.
+
+The report contains a timestamped event history across launches and a snapshot of the selected track, timecode, channel assignments, levels, route and transport. Events include media import, waveform analysis, cue edits, playback, seeking, audio interruptions and errors. When iOS provides a crash or hang diagnostic on a later launch, CueCode records its reporting interval and call stack. Media bytes, project names and cue text stay out of the report.
+
+If the destination is temporarily unavailable, CueCode keeps its on-device event journal. Reopen the app to resume updating the linked file. **Change Folder** reconnects the report if the folder permission changes.
 
 ## Audio implementation
 
@@ -134,7 +143,9 @@ xcodebuild test -project CueCode.xcodeproj -scheme CueCode \
   -destination 'platform=iOS Simulator,name=iPhone Duo'
 ~~~
 
-On December 2, 2026, 10 Swift model tests, 6 independent LTC encoder tests, and 7 app-hosted integration tests passed. The app-hosted tests ran on the arm64 iPhone Duo simulator with iOS 27.3. They read the rendered PCM for all four pre-roll choices at all three frame rates and both 44.1 and 48 kHz. They also verify both stripe sides, independent levels, six discrete file channels, waveform isolation, transport, audio/video import, cue persistence, and CSV export.
+The app-hosted tests read rendered PCM at all four pre-roll durations, all three frame rates, and 44.1 and 48 kHz. The 25 fps acceptance test decodes all 100 LTC frames in a four-second export. At 48 kHz, music samples 0 through 143,999 are silent. The first music sample at index 144,000 coincides with frame `01:00:00:00`.
+
+The suite also covers both recorded stripe positions, independent levels, six discrete output channels, waveform isolation, transport, playback of a muted reference video, media import, cue persistence and CSV export. Diagnostics tests exercise ordered events, relaunch recovery, retries and updating a linked JSON file.
 
 The encoder test's independent decoder checked 468 consecutive LTC frames across its six rate combinations. The iOS tests inspect generated files and the simulator transport. Physical interface outputs and receiving-console lock still require the checks below. The optional CI template lives at **CI/cuecode.yml**.
 

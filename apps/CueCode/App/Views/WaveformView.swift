@@ -32,16 +32,26 @@ struct WaveformView: View {
                     line.addLine(to: CGPoint(x: size.width, y: middle))
                     context.stroke(line, with: .color(.white.opacity(0.08)), lineWidth: 1)
 
+                    let divisions = max(1, Int(size.width / 80) - 1)
+                    var grid = Path()
+                    for index in 0...divisions {
+                        let x = size.width * CGFloat(index) / CGFloat(divisions)
+                        grid.move(to: CGPoint(x: x, y: 4))
+                        grid.addLine(to: CGPoint(x: x, y: size.height - 19))
+                    }
+                    context.stroke(grid, with: .color(CueTheme.trace.opacity(0.12)), lineWidth: 1)
                     if !samples.isEmpty {
                         let spacing = audioWidth / CGFloat(samples.count)
+                        var bars = Path()
                         for (index, sample) in samples.enumerated() {
-                            let height = max(1, CGFloat(min(1, max(0, sample))) * waveHeight)
+                            let height = max(1, CGFloat(sqrt(min(1, max(0, sample)))) * waveHeight)
                             let x = xStart + CGFloat(index) * spacing
                             let rect = CGRect(x: x, y: middle - height / 2, width: max(0.5, spacing * 0.7), height: height)
-                            context.fill(Path(rect), with: .color(CueTheme.accent.opacity(0.75)))
+                            bars.addRect(rect)
                         }
+                        context.fill(bars, with: .linearGradient(Gradient(colors: [CueTheme.trace, .white.opacity(0.90), CueTheme.trace]),
+                            startPoint: CGPoint(x: 0, y: waveTop), endPoint: CGPoint(x: 0, y: waveTop + waveHeight)))
                     }
-                    let divisions = max(1, Int(size.width / 86) - 1)
                     for index in 0...divisions {
                         let fraction = CGFloat(index) / CGFloat(divisions)
                         let x = fraction * size.width
@@ -64,7 +74,13 @@ struct WaveformView: View {
                     var head = Path()
                     head.move(to: CGPoint(x: playheadX, y: 0))
                     head.addLine(to: CGPoint(x: playheadX, y: size.height - 21))
-                    context.stroke(head, with: .color(.white), lineWidth: 1.5)
+                    context.stroke(head, with: .color(CueTheme.accent), lineWidth: 2)
+                    var handle = Path()
+                    handle.move(to: CGPoint(x: playheadX - 5, y: 0))
+                    handle.addLine(to: CGPoint(x: playheadX + 5, y: 0))
+                    handle.addLine(to: CGPoint(x: playheadX, y: 7))
+                    handle.closeSubpath()
+                    context.fill(handle, with: .color(CueTheme.accent))
                 }
                 .frame(width: geometry.size.width * zoom, height: geometry.size.height)
                 .contentShape(Rectangle())
@@ -74,7 +90,8 @@ struct WaveformView: View {
                 }
             }
             .scrollIndicators(.hidden)
-            .background(Color.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 10))
+            .background(CueTheme.background, in: RoundedRectangle(cornerRadius: 9))
+            .clipShape(RoundedRectangle(cornerRadius: 9))
             .overlay {
                 if isLoading {
                     ProgressView("Reading waveform…").font(.caption)

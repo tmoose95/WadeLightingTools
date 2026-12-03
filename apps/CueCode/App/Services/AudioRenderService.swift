@@ -67,7 +67,7 @@ enum AudioRenderService {
         try Task.checkCancellation()
         guard sampleRate.isFinite, sampleRate >= 8_000, sampleRate <= 192_000,
               abs(sampleRate.rounded() - sampleRate) < 0.001,
-              outputChannelCount > 0, outputChannelCount <= 64 else {
+              outputChannelCount > 0, outputChannelCount <= AudioRouting.maximumOutputChannels else {
             throw AudioRenderError.invalidFormat
         }
         var routing = track.audioRouting
@@ -75,7 +75,7 @@ enum AudioRenderService {
         guard routing.channels.count <= outputChannelCount else {
             throw AudioRenderError.outputChannelsUnavailable
         }
-        routing.channels += Array(repeating: .mute, count: outputChannelCount - routing.channels.count)
+        routing.includeConnectedOutputs(outputChannelCount)
 
         let fps = track.rate.nominalFPS
         let preRollFrames = track.effectivePreRollFrames

@@ -20,9 +20,11 @@ struct AudioOutputSheet: View {
             Form {
                 Section {
                     HStack {
+                        Image(systemName: playback.isUSBOutput ? "cable.connector" : "speaker.wave.2")
+                            .font(.title2).foregroundStyle(CueTheme.trace)
                         VStack(alignment: .leading, spacing: 6) {
                             Text(playback.routeName).font(.headline)
-                            Text("\(playback.outputChannelCount) output channels · \(Int(playback.sampleRate)) Hz")
+                            Text("\(playback.isUSBOutput ? "USB audio · " : "")\(playback.outputChannelCount) outputs · \(Int(playback.sampleRate)) Hz")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -30,39 +32,44 @@ struct AudioOutputSheet: View {
                     }
                     Button("Refresh connected output", systemImage: "arrow.clockwise") {
                         playback.refreshRoute()
-                        extendMapIfNeeded()
+                    }
+                    if let note = playback.channelRequestNote {
+                        Text(note).font(.footnote).foregroundStyle(.secondary)
                     }
                     if routing.channels.count > playback.outputChannelCount {
                         Text("This saved map needs \(routing.channels.count) channels. The connected output has \(playback.outputChannelCount).")
                             .font(.footnote).foregroundStyle(.orange)
                         Button("Resize map to connected output") {
-                            routing.channels = Array(routing.channels.prefix(max(1, playback.outputChannelCount)))
+                            routing.channels = Array(routing.channels.prefix(playback.outputChannelCount))
                         }
+                        .disabled(playback.outputChannelCount == 0)
                     }
                 } header: { Text("Output device") } footer: {
-                    Text("CueCode uses the active iOS audio route. Connect a compatible USB audio interface for separate physical channels.")
+                    Text("Connect a USB‑C DAC or interface. Its available outputs appear here automatically.")
                 }
                 Section("Quick routing") {
-                    Button("Stereo audio", systemImage: "hifispeaker.2") {
-                        applyPreset([.audioLeft, .audioRight])
+                    Menu("Apply a preset", systemImage: "slider.horizontal.3") {
+                        Button("Stereo audio", systemImage: "hifispeaker.2") {
+                            applyPreset([.audioLeft, .audioRight])
+                        }
+                        .disabled(playback.outputChannelCount < 2)
+                        Button("TC left · Audio right", systemImage: "arrow.left.arrow.right") {
+                            applyPreset([.ltc, .audioMono])
+                        }
+                        .disabled(playback.outputChannelCount < 2)
+                        Button("Audio left · TC right", systemImage: "arrow.left.arrow.right") {
+                            applyPreset([.audioMono, .ltc])
+                        }
+                        .disabled(playback.outputChannelCount < 2)
+                        Button("Stereo audio + TC on channel 3", systemImage: "point.3.connected.trianglepath.dotted") {
+                            applyPreset([.audioLeft, .audioRight, .ltc])
+                        }
+                        .disabled(playback.outputChannelCount < 3)
                     }
-                    .disabled(playback.outputChannelCount < 2)
-                    Button("TC left · Audio right", systemImage: "arrow.left.arrow.right") {
-                        applyPreset([.ltc, .audioMono])
-                    }
-                    .disabled(playback.outputChannelCount < 2)
-                    Button("Audio left · TC right", systemImage: "arrow.left.arrow.right") {
-                        applyPreset([.audioMono, .ltc])
-                    }
-                    .disabled(playback.outputChannelCount < 2)
-                    Button("Stereo audio + TC on channel 3", systemImage: "point.3.connected.trianglepath.dotted") {
-                        applyPreset([.audioLeft, .audioRight, .ltc])
-                    }
-                    .disabled(playback.outputChannelCount < 3)
                 }
                 Section {
                     ForEach(routing.channels.indices, id: \.self) { index in
-                        Picker(channelName(index), selection: Binding(
+                        Picker(selection: Binding(
                             get: {
                                 routing.channels.indices.contains(index) ? routing.channels[index] : .mute
                             },
@@ -75,7 +82,21 @@ struct AudioOutputSheet: View {
                             ForEach(OutputSignal.allCases) { signal in
                                 Text(signal.displayName).tag(signal)
                             }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Output \(index + 1)").font(.body.weight(.medium))
+                                if index >= playback.outputChannelCount {
+                                    Text("Disconnected").font(.caption).foregroundStyle(.secondary)
+                                } else if let name = channelName(index) {
+                                    Text(name).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
                         }
+                        .pickerStyle(.menu)
+                        .accessibilityLabel("Output \(index + 1)")
+                        .accessibilityValue(routing.channels.indices.contains(index) ? routing.channels[index].displayName : "")
+                        .accessibilityIdentifier("output-\(index + 1)")
+                        .disabled(index >= playback.outputChannelCount)
                     }
                 } header: { Text("Channel assignments") } footer: {
                     Text("Each physical output carries one selected signal. Mono averages the clean left and right audio. A declared timecode stripe never enters the music mix.")
@@ -85,19 +106,15 @@ struct AudioOutputSheet: View {
                     gainControl("LTC", gain: $routing.ltcGain)
                 }
                 Section {
-                    if routing.channels.contains(.ltc) {
-                        if !playback.canOutputLTC {
-                            Label("Connect a wired audio output before playing LTC.", systemImage: "cable.connector")
-                                .foregroundStyle(.orange)
-                        }
-                        Text("Route the LTC channel to the console's timecode input. Route music channels to your listening path.")
-                            .font(.footnote)
-                    }
                     if !routing.generatorEnabled && routing.sourceStripe == .none {
-                        Text("Generator is off and this file has no declared timecode. Channels assigned to LTC will be silent.")
+                        Text("LTC outputs are silent with Generator OFF and No Timecode selected.")
                             .font(.footnote).foregroundStyle(.secondary)
                     } else {
                         LabeledContent("LTC source", value: routing.generatorEnabled ? "Generator" : routing.sourceStripe.displayName)
+                        if routing.channels.contains(.ltc) && !playback.canOutputLTC {
+                            Label("LTC requires a wired output with iOS Mono Audio turned off.", systemImage: "cable.connector")
+                                .font(.footnote).foregroundStyle(.orange)
+                        }
                     }
                 }
                 if let validationError { Section { Text(validationError).foregroundStyle(.red) } }
@@ -110,16 +127,18 @@ struct AudioOutputSheet: View {
             }
             .onAppear {
                 playback.refreshRoute()
-                extendMapIfNeeded()
+            }
+            .onChange(of: playback.outputChannelCount, initial: true) { _, count in
+                routing.includeConnectedOutputs(count)
             }
         }
     }
 
-    private func channelName(_ index: Int) -> String {
-        if routing.channels.count == 2 {
-            return index == 0 ? "Channel 1 · Left" : "Channel 2 · Right"
-        }
-        return "Channel \(index + 1)"
+    private func channelName(_ index: Int) -> String? {
+        if playback.outputChannelNames.indices.contains(index),
+           !playback.outputChannelNames[index].isEmpty { return playback.outputChannelNames[index] }
+        guard playback.outputChannelCount == 2 else { return nil }
+        return index == 0 ? "Left" : "Right"
     }
 
     private func gainControl(_ title: String, gain: Binding<Float>) -> some View {
@@ -135,16 +154,9 @@ struct AudioOutputSheet: View {
         .padding(.vertical, 5)
     }
 
-    private func extendMapIfNeeded() {
-        let count = max(1, playback.outputChannelCount)
-        if routing.channels.count < count {
-            routing.channels += Array(repeating: .mute, count: count - routing.channels.count)
-        }
-    }
-
     private func applyPreset(_ signals: [OutputSignal]) {
-        let count = max(signals.count, playback.outputChannelCount)
-        routing.channels = signals + Array(repeating: .mute, count: count - signals.count)
+        routing.channels = signals
+        routing.includeConnectedOutputs(playback.outputChannelCount)
     }
 
     private func save() {
@@ -154,7 +166,10 @@ struct AudioOutputSheet: View {
             updated.audioRouting = routing
             onSave(updated)
             dismiss()
-        } catch { validationError = error.localizedDescription }
+        } catch {
+            DebugLog.shared.record("validation", "output_settings_rejected", details: diagnosticErrorFields(error))
+            validationError = error.localizedDescription
+        }
     }
 }
 

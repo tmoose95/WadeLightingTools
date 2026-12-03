@@ -56,6 +56,19 @@ final class AudioRenderTests: XCTestCase {
         }
     }
 
+    func testCustomSixOutputDACPatchUsesSelectedJacksOnly() async throws {
+        let rate = 48_000
+        let url = try source(rate: rate) { channel, _ in channel == 0 ? 0.125 : 0.5 }
+        let patch = AudioRouting(channels: [.mute, .audioRight, .mute, .audioLeft, .ltc, .mute],
+                                 musicGain: 0.5, ltcGain: 0.3)
+        let track = ShowTrack(rate: .fps30, durationFrames: 30, timecodeStartFrames: 108_000, audioRouting: patch)
+        let pcm = try await rendered(track, from: url, rate: rate)
+        for index in [0, 2, 5] { checkSamples(pcm[index], "Muted jack \(index + 1)") { _ in 0 } }
+        checkSamples(pcm[1], "Right on output 2") { _ in 0.25 }
+        checkSamples(pcm[3], "Left on output 4") { _ in 0.0625 }
+        XCTAssertTrue(pcm[4].contains { $0 > 0.29 } && pcm[4].contains { $0 < -0.29 })
+    }
+
     func testMusicStartsOnTheSpecifiedLTCFrameAtEveryRateAndPreRoll() async throws {
         for hz in [44_100, 48_000] {
             let input = try source(rate: hz, channels: 1) { _, _ in 0.5 }
@@ -77,6 +90,56 @@ final class AudioRenderTests: XCTestCase {
                     checkSamples(pcm[1], context) { reference[$0] }
                 }
             }
+        }
+    }
+
+    func test25FPSPreRollDecodesFrom00595700AndMusicStartsAt01000000() async throws {
+        let hz = 48_000
+        let fps = 25
+        let samplesPerFrame = hz / fps
+        let musicStart = try Timecode.parse("01:00:00:00", rate: .fps25)
+        let input = try source(rate: hz, channels: 1) { _, _ in 0.5 }
+        let track = ShowTrack(rate: .fps25, durationFrames: 25, timecodeStartFrames: musicStart,
+            audioRouting: AudioRouting(channels: [.audioMono, .ltc], musicGain: 0.5, ltcGain: 0.25),
+            preRollEnabled: true, preRollFrames: 75)
+        let pcm = try await rendered(track, from: input, rate: hz)
+        let music = pcm[0], ltc = pcm[1]
+        checkSamples(music, "Music onset at sample 144000") { $0 < 144_000 ? 0 : 0.25 }
+        XCTAssertEqual(music.count, 4 * hz)
+        guard ltc.count == 4 * hz else { return XCTFail("Expected 100 complete LTC frames") }
+
+        // Decode the transmitted biphase waveform independently of the encoder.
+        // At 48 kHz and 25 fps each bit spans 24 samples. A mid-bit polarity
+        // change represents a one. Sample each half-bit away from its edges.
+        let samplesPerBit = samplesPerFrame / 80
+        for frame in 0..<100 {
+            let firstSample = frame * samplesPerFrame
+            let bits = (0..<80).map { bit -> Int in
+                let start = firstSample + bit * samplesPerBit
+                let first = ltc[start + samplesPerBit / 4]
+                let second = ltc[start + 3 * samplesPerBit / 4]
+                return first.sign == second.sign ? 0 : 1
+            }
+            XCTAssertEqual(Array(bits[64..<80]), [0,0,1,1,1,1,1,1,1,1,1,1,1,1,0,1])
+            XCTAssertEqual(bits[10], 0, "Non-drop-frame flag")
+            // The frame boundary must coincide with this sample, including the
+            // frame that carries the first non-silent music sample.
+            XCTAssertEqual(ltc[firstSample], 0, accuracy: 0.000_001)
+            XCTAssertGreaterThan(abs(ltc[firstSample + 1]), 0)
+            if firstSample > 0 {
+                XCTAssertNotEqual(ltc[firstSample - 1].sign, ltc[firstSample + 1].sign)
+            }
+            func digit(_ offset: Int, width: Int) -> Int {
+                (0..<width).reduce(0) { $0 + (bits[offset + $1] << $1) }
+            }
+            let ff = digit(0, width: 4) + 10 * digit(8, width: 2)
+            let ss = digit(16, width: 4) + 10 * digit(24, width: 3)
+            let mm = digit(32, width: 4) + 10 * digit(40, width: 3)
+            let hh = digit(48, width: 4) + 10 * digit(56, width: 2)
+            let elapsed = 3_597 * fps + frame  // Starts at 00:59:57:00.
+            XCTAssertEqual([hh, mm, ss, ff],
+                           [elapsed / (3600 * fps), elapsed / (60 * fps) % 60,
+                            elapsed / fps % 60, elapsed % fps], "LTC at sample \(firstSample)")
         }
     }
 
@@ -175,7 +238,7 @@ final class AudioRenderTests: XCTestCase {
     }
 
     @MainActor
-    func testImportAndSeekReferenceVideoWithSilentAudio() async throws {
+    func testImportPlayAndSeekReferenceVideoWithSilentAudio() async throws {
         let movie = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "Reference", withExtension: "mp4"))
         let store = AppStore(projectDirectory: directory.appendingPathComponent("VideoProject"))
         await store.importMedia(url: movie)
@@ -188,8 +251,28 @@ final class AudioRenderTests: XCTestCase {
         XCTAssertEqual(preview.image.width, 64)
         let controller = PlaybackController()
         controller.load(track: track, url: imported)
-        XCTAssertNotNil(controller.player.currentItem)
+        let item = try XCTUnwrap(controller.player.currentItem)
         XCTAssertTrue(controller.player.isMuted)
+        let readyDeadline = ContinuousClock.now + .seconds(15)
+        while (controller.isPreparing || item.status == .unknown) && ContinuousClock.now < readyDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(item.status, .readyToPlay, item.error?.localizedDescription ?? "Video failed to load")
+        XCTAssertTrue(controller.isPrepared, controller.errorMessage ?? "Audio preparation timed out")
+        controller.toggle()
+        XCTAssertTrue(controller.isPlaying, controller.errorMessage ?? "Transport did not start")
+        let playDeadline = ContinuousClock.now + .seconds(5)
+        var videoAdvanced = false
+        while controller.isPlaying && ContinuousClock.now < playDeadline {
+            if controller.player.rate > 0 && controller.player.currentTime().seconds >= 0.1 {
+                videoAdvanced = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(videoAdvanced, "Muted reference player must advance from the start of the movie")
+        XCTAssertTrue(controller.player.isMuted)
+        controller.pause()
         controller.seek(to: 12)
         XCTAssertEqual(controller.positionFrame, 12)
         controller.step(frames: -1)

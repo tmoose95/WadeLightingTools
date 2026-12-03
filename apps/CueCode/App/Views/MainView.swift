@@ -6,72 +6,73 @@ struct MainView: View {
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var playback: PlaybackController
     @Environment(\.scenePhase) private var scenePhase
+    @StateObject private var diagnostics = DebugReportSettings()
     @State private var showsImporter = false
     @State private var importSettings: ShowTrack?
     @State private var showsRename = false
     @State private var showsAbout = false
+    @State private var showsSettings = false
     @State private var showName = ""
     @State private var exportItem: ExportItem?
-    @State private var compactColumn: NavigationSplitViewColumn = .detail
-    @State private var columnVisibility: NavigationSplitViewVisibility = .detailOnly
+    @State private var showsTracks = false
     @State private var trackToDelete: ShowTrack?
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $compactColumn) {
-            sidebar
-                .navigationTitle("CueCode")
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Menu {
-                            Button("Import audio or video", systemImage: "plus") {
-                                showsImporter = true
-                            }
-                            Button("Rename project", systemImage: "pencil") {
-                                showName = store.project.name
-                                showsRename = true
-                            }
-                            Button("Export cue sheet", systemImage: "square.and.arrow.up") {
-                                exportCSV()
-                            }
-                            Button("About CueCode", systemImage: "info.circle") {
-                                showsAbout = true
-                            }
-                        } label: {
-                            Image(systemName: "ellipsis.circle")
-                        }
-                        .accessibilityLabel("Project actions")
-                    }
-                    ToolbarItem(placement: .bottomBar) { EditButton() }
-                }
-                .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 320)
-        } detail: {
+        ZStack {
+            CueTheme.backdrop.ignoresSafeArea()
             if let track = store.selectedTrack {
-                TrackWorkspace(track: track)
-                    .navigationTitle(track.name)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button("Import", systemImage: "plus") { showsImporter = true }
-                                .disabled(store.isImporting || store.needsRecovery)
+                TrackWorkspace(track: track, browseTracks: { showsTracks = true },
+                               importMedia: { showsImporter = true }, exportCues: exportCSV,
+                               openSettings: { showsSettings = true })
+                    .accessibilityHidden(showsTracks)
+                    .allowsHitTesting(!showsTracks)
+            }
+            if showsTracks || store.selectedTrack == nil {
+                NavigationStack {
+                    sidebar
+                        .navigationTitle("CueCode")
+                        .toolbar {
+                            if store.selectedTrack != nil {
+                                ToolbarItem(placement: .cancellationAction) {
+                                    Button("Done") { showsTracks = false }
+                                }
+                            }
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Menu {
+                                    Button("Import audio or video", systemImage: "plus") {
+                                        showsImporter = true
+                                    }
+                                    Button("Rename project", systemImage: "pencil") {
+                                        showName = store.project.name
+                                        showsRename = true
+                                    }
+                                    Button("Export cue sheet", systemImage: "square.and.arrow.up") {
+                                        exportCSV()
+                                    }
+                                    Button("Settings", systemImage: "gearshape") { showsSettings = true }
+                                    Button("About CueCode", systemImage: "info.circle") {
+                                        showsAbout = true
+                                    }
+                                } label: {
+                                    Image(systemName: "ellipsis.circle")
+                                }
+                                .accessibilityLabel("Project actions")
+                            }
+                            ToolbarItem(placement: .bottomBar) { EditButton() }
                         }
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button("Export", systemImage: "square.and.arrow.up") { exportCSV() }
-                        }
-                    }
-            } else {
-                ContentUnavailableView {
-                    Label("Start programming", systemImage: "waveform")
-                } description: {
-                    Text("Import a song or video, set its timecode, and mark cues as you listen.")
-                } actions: {
-                    Button("Import media") { showsImporter = true }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(store.isImporting || store.needsRecovery)
                 }
-                .background(CueTheme.background)
             }
         }
-        .navigationSplitViewStyle(.balanced)
+        .onAppear { diagnostics.attach(store: store, playback: playback) }
+        .onReceive(NotificationCenter.default.publisher(for: .cueCodeDebugLogError)) { notification in
+            diagnostics.errorMessage = notification.userInfo?["message"] as? String
+        }
+        .onChange(of: showsTracks) { _, visible in
+            DebugLog.shared.record("navigation", visible ? "track_list.open" : "track_list.close")
+        }
+        .onChange(of: showsSettings) { _, visible in
+            DebugLog.shared.record("navigation", visible ? "settings.open" : "settings.close")
+        }
         .onChange(of: store.selectedTrack, initial: true) { old, new in
             guard let new else { playback.pause(); return }
             // SwiftUI supplies equal old/new values for the initial invocation.
@@ -91,6 +92,12 @@ struct MainView: View {
                 playback.pause()
                 UIApplication.shared.isIdleTimerDisabled = false
             }
+            if phase == .background {
+                Task {
+                    do { try await DebugLog.shared.flush() }
+                    catch { diagnostics.reportFailure(error) }
+                }
+            }
         }
         .onChange(of: playback.isPlaying) { _, playing in
             UIApplication.shared.isIdleTimerDisabled = playing && scenePhase == .active
@@ -107,16 +114,21 @@ struct MainView: View {
                         let previous = store.selectedTrackID
                         await store.importMedia(url: url)
                         if store.selectedTrackID != previous {
+                            showsTracks = false
                             importSettings = store.selectedTrack
                         }
                     }
                 }
             case .failure(let error):
+                DebugLog.shared.record("import", "picker_failed", details: diagnosticErrorFields(error))
                 store.errorMessage = error.localizedDescription
             }
+        } onCancellation: {
+            DebugLog.shared.record("import", "picker_cancelled")
         }
         .sheet(item: $exportItem) { item in ShareSheet(url: item.url) }
         .sheet(isPresented: $showsAbout) { AboutView() }
+        .sheet(isPresented: $showsSettings) { DiagnosticsSettingsView().environmentObject(diagnostics) }
         .sheet(item: $importSettings) { track in
             TrackSettingsSheet(track: track) { store.updateTrack($0) }
         }
@@ -151,7 +163,7 @@ struct MainView: View {
     }
 
     private var sidebar: some View {
-        List(selection: $store.selectedTrackID) {
+        List {
             Section {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(store.project.name).font(.title3.weight(.semibold))
@@ -177,7 +189,10 @@ struct MainView: View {
             }
             Section("Tracks") {
                 ForEach(store.project.tracks) { track in
-                    NavigationLink(value: track.id) {
+                    Button {
+                        store.selectedTrackID = track.id
+                        showsTracks = false
+                    } label: {
                         HStack(spacing: 11) {
                             Image(systemName: track.isVideo ? "film" : "waveform")
                                 .foregroundStyle(CueTheme.accent)
@@ -188,10 +203,14 @@ struct MainView: View {
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }
+                            Spacer()
+                            if track.id == store.selectedTrackID {
+                                Image(systemName: "checkmark").foregroundStyle(CueTheme.accent)
+                            }
                         }
                         .padding(.vertical, 6)
                     }
-                    .tag(track.id)
+                    .buttonStyle(.plain)
                     .contextMenu {
                         Button("Remove track", systemImage: "trash", role: .destructive) {
                             trackToDelete = track
@@ -239,8 +258,7 @@ struct AboutView: View {
                 Section {
                     Label("CueCode", systemImage: "waveform.path")
                         .font(.largeTitle.bold()).foregroundStyle(CueTheme.accent)
-                    Text("Programming, one cue at a time.")
-                    Text("Native source prototype · 0.1")
+                    Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2")")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("This first version") {

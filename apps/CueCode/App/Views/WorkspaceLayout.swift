@@ -53,32 +53,111 @@ enum WorkspaceTransportPlacement: String {
     }
 }
 
-/// Keep buttons and content clear of a vertical fold when its outer pane becomes very narrow.
-struct WorkspaceRightRailSpace {
-    let width: CGFloat
-    let leftClearance: CGFloat
-    let rightClearance: CGFloat
+extension UIEdgeInsets {
+    init(workspaceInsets insets: EdgeInsets, layoutDirection: LayoutDirection) {
+        self.init(top: insets.top, left: layoutDirection == .rightToLeft ? insets.trailing : insets.leading,
+                  bottom: insets.bottom, right: layoutDirection == .rightToLeft ? insets.leading : insets.trailing)
+    }
+}
 
-    init(windowWidth: CGFloat, division: CGRect?) {
-        let standardWidth: CGFloat = 56
-        guard let fold = division, fold.height > fold.width, fold.minX > 0, fold.maxX < windowWidth,
-              windowWidth - fold.maxX < standardWidth + 160 else {
-            width = standardWidth
-            leftClearance = 0
-            rightClearance = 0
-            return
+/// All inputs use physical coordinates in the individual workspace (excluding any pinned sidebar).
+struct WorkspaceRailGeometry {
+    let railFrame: CGRect
+    let controlsFrame: CGRect
+    let contentFrame: CGRect
+    let controlsDivision: CGRect?
+    let contentDivision: CGRect?
+
+    init(size: CGSize, safeInsets: UIEdgeInsets, division: CGRect?, occlusions: [CGRect],
+         statusFrame: CGRect? = nil, hasSideStatusColumn: Bool = false) {
+        let bounds = CGRect(origin: .zero, size: size)
+        let occupied = occlusions.map { $0.intersection(bounds) }.filter { !$0.isEmpty && !$0.isNull }
+        let status = statusFrame?.intersection(bounds)
+        let corner = (occupied + [status].compactMap { $0 }).filter {
+            !$0.isEmpty && $0.width <= 150 && $0.height <= 180 && $0.minX > bounds.midX
+                && $0.maxX >= size.width - 84 && $0.minY < min(156, size.height / 2)
+        }.max { $0.midX < $1.midX }
+
+        // The Duo's fallback corner control is centered 48 points from the physical edge.
+        let fallbackDistance: CGFloat = hasSideStatusColumn || safeInsets.right >= 70 ? 48 : 36
+        let distance = min(max(22, size.width - (corner?.midX ?? size.width - fallbackDistance)), min(96, size.width / 2))
+        var width = min(size.width, distance * 2)
+        var rightEdge = size.width
+        var contentRight = size.width - width
+        if let fold = division, fold.height > fold.width, fold.minX > 0, fold.maxX < size.width {
+            let outerPane = size.width - fold.maxX
+            if outerPane < 44 {
+                rightEdge = fold.minX
+                width = min(width, rightEdge)
+                contentRight = rightEdge - width
+            } else if outerPane < width + 160 {
+                width = min(width, outerPane)
+                contentRight = fold.minX
+            }
         }
-        let rightPane = windowWidth - fold.maxX
-        if rightPane >= 44 {
-            width = min(rightPane, standardWidth)
-            leftClearance = fold.width + rightPane - width
-            rightClearance = 0
-        } else {
-            // Put the rail at the right edge of the last pane that can hold a full touch target.
-            width = standardWidth
-            leftClearance = 0
-            rightClearance = windowWidth - fold.minX
+        let column = CGRect(x: rightEdge - width, y: 0, width: width, height: size.height)
+        railFrame = CGRect(x: column.minX, y: 0, width: size.width - column.minX, height: size.height)
+
+        let safeTop = min(size.height, max(0, safeInsets.top))
+        let safeBottom = max(safeTop, size.height - max(0, safeInsets.bottom))
+        var top = safeTop
+        var bottom = safeBottom
+        if let status, !status.isNull, status.height < size.height / 2, status.intersects(column) {
+            top = max(top, status.maxY)
         }
+        if corner == nil, safeInsets.right >= 44 {
+            // Some OS versions expose the entire side inset but omit the individual corner control.
+            // Allow for the taller status stack on the cover, including its gesture target.
+            top = max(top, min(size.width < 570 ? 160 : 112, safeInsets.right * 2))
+        } else if corner == nil && hasSideStatusColumn {
+            top = max(top, min(84, size.height / 3))
+        }
+        for region in occupied where region.intersects(column) {
+            if region.midY <= bounds.midY { top = max(top, region.maxY) }
+            else { bottom = min(bottom, region.minY) }
+        }
+        top = min(top, safeBottom)
+        controlsFrame = CGRect(x: railFrame.minX, y: top, width: width, height: max(0, bottom - top))
+        let left = max(0, safeInsets.left)
+        contentFrame = CGRect(x: left, y: safeTop, width: max(0, contentRight - left), height: safeBottom - safeTop)
+
+        func localDivision(in frame: CGRect) -> CGRect? {
+            guard let division, frame.intersects(division) else { return nil }
+            return frame.intersection(division).offsetBy(dx: -frame.minX, dy: -frame.minY)
+        }
+        controlsDivision = localDivision(in: controlsFrame)
+        contentDivision = localDivision(in: contentFrame)
+    }
+}
+
+struct WorkspaceSideDock<Content: View, Transport: View>: View {
+    @Environment(\.layoutDirection) private var direction
+    let geometry: WorkspaceRailGeometry
+    @ViewBuilder let content: () -> Content
+    @ViewBuilder let transport: () -> Transport
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            content()
+                .environment(\.layoutDirection, direction)
+                .frame(width: geometry.contentFrame.width, height: geometry.contentFrame.height)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("workspaceContentArea")
+                .position(x: geometry.contentFrame.midX, y: geometry.contentFrame.midY)
+            ZStack(alignment: .topLeading) {
+                CueTheme.panel.allowsHitTesting(false).accessibilityHidden(true)
+                transport()
+                    .environment(\.layoutDirection, direction)
+                    .frame(width: geometry.controlsFrame.width, height: geometry.controlsFrame.height)
+                    .position(x: geometry.controlsFrame.midX - geometry.railFrame.minX,
+                              y: geometry.controlsFrame.midY - geometry.railFrame.minY)
+            }
+            .frame(width: geometry.railFrame.width, height: geometry.railFrame.height)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("transportRight")
+            .position(x: geometry.railFrame.midX, y: geometry.railFrame.midY)
+        }
+        .environment(\.layoutDirection, .leftToRight)
     }
 }
 
@@ -103,19 +182,27 @@ struct WorkspaceTransportDock<Content: View, Transport: View>: View {
 /// Reads the scene containing this workspace, including when multiple app windows are open.
 struct WorkspaceOrientationReader: UIViewControllerRepresentable {
     @Binding var orientation: UIInterfaceOrientation
+    @Binding var statusFrame: CGRect?
 
     func makeUIViewController(context: Context) -> Reader { Reader() }
     func updateUIViewController(_ reader: Reader, context: Context) {
-        reader.changed = { if orientation != $0 { orientation = $0 } }
+        reader.changed = { newOrientation, frame in
+            if orientation != newOrientation { orientation = newOrientation }
+            if statusFrame != frame { statusFrame = frame }
+        }
     }
 
     final class Reader: UIViewController {
-        var changed: ((UIInterfaceOrientation) -> Void)?
+        var changed: ((UIInterfaceOrientation, CGRect?) -> Void)?
 
         func report() {
             DispatchQueue.main.async { [weak self] in
-                guard let self, let orientation = viewIfLoaded?.window?.windowScene?.effectiveGeometry.interfaceOrientation else { return }
-                changed?(orientation)
+                guard let self, let view = viewIfLoaded, let scene = view.window?.windowScene else { return }
+                let status = scene.statusBarManager.flatMap { manager -> CGRect? in
+                    guard !manager.isStatusBarHidden, !manager.statusBarFrame.isEmpty else { return nil }
+                    return view.convert(manager.statusBarFrame, from: scene.coordinateSpace)
+                }
+                changed?(scene.effectiveGeometry.interfaceOrientation, status)
             }
         }
 

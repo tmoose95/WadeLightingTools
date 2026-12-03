@@ -34,27 +34,127 @@ final class WorkspaceLayoutTests: XCTestCase {
         }
     }
 
+    func testDuoRailFillsRightEdgeAndCentersControlsBelowTheSystemColumn() {
+        // Upright simulator captures measured the clock/Wi-Fi column 48–49pt from the right.
+        for (size, clockTop) in [(CGSize(width: 951, height: 669), CGFloat(28)),
+                                 (CGSize(width: 466, height: 678), CGFloat(82))] {
+            let insets = UIEdgeInsets(top: 0, left: 0, bottom: 34, right: 84)
+            let system = CGRect(x: size.width - 72, y: clockTop, width: 48, height: 68)
+            let layout = WorkspaceRailGeometry(size: size, safeInsets: insets, division: nil, occlusions: [system])
+            XCTAssertEqual(layout.railFrame.maxX, size.width, accuracy: 1)
+            XCTAssertEqual(layout.railFrame.minY, 0, accuracy: 1)
+            XCTAssertEqual(layout.railFrame.maxY, size.height, accuracy: 1)
+            XCTAssertEqual(layout.controlsFrame.midX, system.midX, accuracy: 2)
+            XCTAssertGreaterThanOrEqual(layout.controlsFrame.width, 44)
+            XCTAssertGreaterThanOrEqual(layout.controlsFrame.minY, system.maxY)
+            XCTAssertLessThanOrEqual(layout.controlsFrame.maxY, size.height - insets.bottom)
+            XCTAssertLessThanOrEqual(layout.contentFrame.maxX, layout.railFrame.minX + 1)
+            XCTAssertGreaterThanOrEqual(layout.contentFrame.maxX, size.width - insets.right - 20,
+                                        "The old safe inset must not be added to the rail width a second time.")
+        }
+    }
+
+    func testRightRailUsesAvailableScreenOnIPadWithNoHorizontalGutter() {
+        let size = CGSize(width: 1024, height: 768)
+        let insets = UIEdgeInsets(top: 28, left: 0, bottom: 24, right: 0)
+        let layout = WorkspaceRailGeometry(size: size, safeInsets: insets, division: nil, occlusions: [])
+        XCTAssertEqual(layout.railFrame.maxX, size.width, accuracy: 1)
+        XCTAssertEqual(layout.railFrame.height, size.height, accuracy: 1)
+        XCTAssertEqual(layout.contentFrame.maxX, layout.railFrame.minX, accuracy: 1)
+        XCTAssertTrue(layout.railFrame.contains(layout.controlsFrame))
+        XCTAssertGreaterThanOrEqual(layout.controlsFrame.width, 44)
+        XCTAssertGreaterThanOrEqual(layout.controlsFrame.minY, insets.top)
+        XCTAssertLessThanOrEqual(layout.controlsFrame.maxY, size.height - insets.bottom)
+    }
+
+    func testMirroredLogicalInsetsProduceTheSamePhysicalRightRailInRTL() {
+        let rtl = UIEdgeInsets(workspaceInsets: EdgeInsets(top: 25, leading: 84, bottom: 32, trailing: 11),
+                               layoutDirection: .rightToLeft)
+        let ltr = UIEdgeInsets(workspaceInsets: EdgeInsets(top: 25, leading: 11, bottom: 32, trailing: 84),
+                               layoutDirection: .leftToRight)
+        XCTAssertEqual(rtl, UIEdgeInsets(top: 25, left: 11, bottom: 32, right: 84))
+        XCTAssertEqual(rtl, ltr)
+        let size = CGSize(width: 951, height: 669)
+        let first = WorkspaceRailGeometry(size: size, safeInsets: ltr, division: nil, occlusions: [])
+        let second = WorkspaceRailGeometry(size: size, safeInsets: rtl, division: nil, occlusions: [])
+        XCTAssertEqual(first.controlsFrame, second.controlsFrame)
+        XCTAssertEqual(first.railFrame, second.railFrame)
+        XCTAssertGreaterThan(first.controlsFrame.midX, size.width - rtl.right)
+        XCTAssertGreaterThanOrEqual(first.contentFrame.minX, rtl.left)
+    }
+
+    func testFullWindowDivisionsMapIntoTheirContentAndTransportPanes() throws {
+        let size = CGSize(width: 951, height: 669)
+        let insets = UIEdgeInsets(top: 26, left: 7, bottom: 34, right: 84)
+        let bookFold = CGRect(x: 375, y: 0, width: 26, height: size.height)
+        let book = WorkspaceRailGeometry(size: size, safeInsets: insets, division: bookFold, occlusions: [])
+        let bookContent = try XCTUnwrap(book.contentDivision)
+        XCTAssertEqual(bookContent.minX + book.contentFrame.minX, bookFold.minX, accuracy: 1)
+        XCTAssertEqual(bookContent.width, bookFold.width, accuracy: 1)
+        XCTAssertNil(book.controlsDivision)
+        XCTAssertGreaterThanOrEqual(book.controlsFrame.minX, bookFold.maxX)
+
+        let tableFold = CGRect(x: 0, y: 287, width: size.width, height: 26)
+        let table = WorkspaceRailGeometry(size: size, safeInsets: insets, division: tableFold, occlusions: [])
+        let tableContent = try XCTUnwrap(table.contentDivision)
+        let tableRail = try XCTUnwrap(table.controlsDivision)
+        XCTAssertEqual(tableContent.minY + table.contentFrame.minY, tableFold.minY, accuracy: 1)
+        XCTAssertEqual(tableRail.minY + table.controlsFrame.minY, tableFold.minY, accuracy: 1)
+        XCTAssertEqual(tableContent.height, tableFold.height, accuracy: 1)
+        XCTAssertEqual(tableRail.height, tableFold.height, accuracy: 1)
+    }
+
     func testOffCenterHingeProtectsTheRailAndItsTouchTargets() {
-        let windowWidth: CGFloat = 600
+        let size = CGSize(width: 600, height: 560)
         for rightPane in [CGFloat(30), 43, 44, 50, 100, 250] {
-            let fold = CGRect(x: windowWidth - rightPane - 20, y: 0, width: 20, height: 560)
-            let rail = WorkspaceRightRailSpace(windowWidth: windowWidth, division: fold)
-            let rightEdge = windowWidth - rail.rightClearance
-            XCTAssertGreaterThanOrEqual(rail.width, 44)
+            let fold = CGRect(x: size.width - rightPane - 20, y: 0, width: 20, height: size.height)
+            let layout = WorkspaceRailGeometry(size: size, safeInsets: .zero, division: fold, occlusions: [])
+            let controls = layout.controlsFrame
+            XCTAssertEqual(layout.railFrame.maxX, size.width, accuracy: 1)
+            XCTAssertGreaterThanOrEqual(controls.width, 44)
+            XCTAssertTrue(CGRect(origin: .zero, size: size).contains(controls))
             if rightPane < 44 {
-                XCTAssertEqual(rightEdge, fold.minX)
-                XCTAssertEqual(rail.width, 56)
+                XCTAssertLessThanOrEqual(controls.maxX, fold.minX)
             } else {
-                XCTAssertEqual(rightEdge, windowWidth)
-                XCTAssertGreaterThanOrEqual(rightEdge - rail.width, fold.maxX)
-                XCTAssertEqual(rail.width, min(56, rightPane))
-                if rightPane < 216 { XCTAssertEqual(rightEdge - rail.width - rail.leftClearance, fold.minX) }
+                XCTAssertGreaterThanOrEqual(controls.minX, fold.maxX)
             }
         }
-        let tabletop = CGRect(x: 0, y: 360, width: windowWidth, height: 18)
-        let space = WorkspaceRightRailSpace(windowWidth: windowWidth, division: tabletop)
-        XCTAssertEqual(space.width, 56)
-        XCTAssertEqual(space.leftClearance + space.rightClearance, 0)
+    }
+
+    func testTallDuoWithNoReportedCornerStillClearsTheTopSystemControls() {
+        let size = CGSize(width: 669, height: 951)
+        let insets = UIEdgeInsets(top: 20, left: 0, bottom: 34, right: 0)
+        let layout = WorkspaceRailGeometry(size: size, safeInsets: insets, division: nil,
+                                           occlusions: [], hasSideStatusColumn: true)
+        XCTAssertEqual(layout.controlsFrame.midX, size.width - 48, accuracy: 5)
+        XCTAssertGreaterThanOrEqual(layout.controlsFrame.minY, 60)
+        XCTAssertLessThanOrEqual(layout.controlsFrame.maxY, size.height - 34)
+    }
+
+    func testDuoFallbackKeepsTheRailBelowControlCenterWhenOnlySafeInsetsAreAvailable() {
+        for (size, statusBottom) in [(CGSize(width: 466, height: 678), CGFloat(148)),
+                                     (CGSize(width: 951, height: 669), CGFloat(89))] {
+            let insets = UIEdgeInsets(top: 0, left: 0, bottom: 34, right: 84)
+            let layout = WorkspaceRailGeometry(size: size, safeInsets: insets, division: nil, occlusions: [])
+            XCTAssertEqual(layout.controlsFrame.midX, size.width - 48, accuracy: 5)
+            XCTAssertGreaterThanOrEqual(layout.controlsFrame.minY, statusBottom)
+            XCTAssertLessThanOrEqual(layout.controlsFrame.maxY, size.height - insets.bottom)
+            XCTAssertGreaterThanOrEqual(layout.controlsFrame.height, 44)
+        }
+    }
+
+    func testAggregateStatusBarAndLowerRightOcclusionConstrainTheHitArea() {
+        let size = CGSize(width: 820, height: 640)
+        let status = CGRect(x: 0, y: 0, width: size.width, height: 38)
+        let obstruction = CGRect(x: size.width - 90, y: 563, width: 90, height: 67)
+        let layout = WorkspaceRailGeometry(size: size, safeInsets: .zero, division: nil,
+                                           occlusions: [obstruction], statusFrame: status)
+        XCTAssertGreaterThanOrEqual(layout.controlsFrame.minY, status.maxY)
+        XCTAssertLessThanOrEqual(layout.controlsFrame.maxY, obstruction.minY)
+        XCTAssertGreaterThan(layout.controlsFrame.minX, size.width * 0.8)
+        XCTAssertTrue(layout.railFrame.contains(layout.controlsFrame))
+        XCTAssertGreaterThanOrEqual(layout.controlsFrame.height, 44)
+        XCTAssertEqual(layout.railFrame.maxY, size.height, accuracy: 1)
     }
 
     @MainActor
@@ -68,7 +168,9 @@ final class WorkspaceLayoutTests: XCTestCase {
                 let frames = try dockFrames(placement: placement, size: size, direction: direction, typeSize: .accessibility3)
                 XCTAssertGreaterThanOrEqual(frames.transport.minX, frames.content.maxX - 1)
                 XCTAssertEqual(frames.transport.maxX, size.width, accuracy: 1)
-                XCTAssertEqual(frames.transport.width, 56, accuracy: 1)
+                let expected = WorkspaceRailGeometry(size: size, safeInsets: .zero, division: nil, occlusions: [])
+                XCTAssertEqual(frames.transport.width, expected.controlsFrame.width, accuracy: 1)
+                XCTAssertEqual(frames.content.width, expected.contentFrame.width, accuracy: 1)
                 XCTAssertGreaterThan(frames.transport.height, 0)
             }
         }
@@ -87,17 +189,44 @@ final class WorkspaceLayoutTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testDuoSideDockPlacesContentAndTouchAreaAtMeasuredPhysicalCoordinatesInBothDirections() throws {
+        let size = CGSize(width: 466, height: 678)
+        let corner = CGRect(x: 394, y: 80, width: 48, height: 72)
+        let geometry = WorkspaceRailGeometry(size: size, safeInsets: UIEdgeInsets(top: 5, left: 9, bottom: 34, right: 84),
+                                             division: nil, occlusions: [corner])
+        for direction in [LayoutDirection.leftToRight, .rightToLeft] {
+            let frames = try dockFrames(placement: .right, size: size, direction: direction,
+                                        typeSize: .accessibility3, sideGeometry: geometry)
+            XCTAssertEqual(frames.transport.midX, corner.midX, accuracy: 1)
+            XCTAssertGreaterThanOrEqual(frames.transport.minY, corner.maxY - 1)
+            XCTAssertLessThanOrEqual(frames.transport.maxY, size.height - 34 + 1)
+            XCTAssertEqual(frames.content.minX, 9, accuracy: 1)
+            XCTAssertEqual(frames.content.maxX, frames.transport.minX, accuracy: 1)
+        }
+    }
+
     /// Measure UIKit views embedded in the actual transport container in physical window coordinates.
     @MainActor
     private func dockFrames(placement: WorkspaceTransportPlacement, size: CGSize,
-                            direction: LayoutDirection, typeSize: DynamicTypeSize) throws -> (content: CGRect, transport: CGRect) {
+                            direction: LayoutDirection, typeSize: DynamicTypeSize,
+                            sideGeometry: WorkspaceRailGeometry? = nil) throws -> (content: CGRect, transport: CGRect) {
         let content = UIView(), transport = UIView()
-        let dock = WorkspaceTransportDock(placement: placement) {
-            Color.blue.background(DockProbe(view: content))
-        } transport: {
-            Color.orange
-                .frame(width: placement == .right ? 56 : nil, height: placement == .bottom ? 54 : nil)
-                .background(DockProbe(view: transport))
+        let dock = Group {
+            if placement == .right {
+                let geometry = sideGeometry ?? WorkspaceRailGeometry(size: size, safeInsets: .zero, division: nil, occlusions: [])
+                WorkspaceSideDock(geometry: geometry) {
+                    Color.blue.background(DockProbe(view: content))
+                } transport: {
+                    Color.orange.background(DockProbe(view: transport))
+                }
+            } else {
+                WorkspaceTransportDock(placement: .bottom) {
+                    Color.blue.background(DockProbe(view: content))
+                } transport: {
+                    Color.orange.frame(height: 54).background(DockProbe(view: transport))
+                }
+            }
         }
         .frame(width: size.width, height: size.height)
         .ignoresSafeArea()

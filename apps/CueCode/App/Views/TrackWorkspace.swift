@@ -8,7 +8,9 @@ struct TrackWorkspace: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.layoutDirection) private var direction
+    @ScaledMetric(relativeTo: .caption) private var railClockHeight: CGFloat = 44
     let track: ShowTrack
+    let windowInsets: UIEdgeInsets
     let browseProjects: () -> Void
     let browseTracks: () -> Void
     let importMedia: () -> Void
@@ -34,7 +36,13 @@ struct TrackWorkspace: View {
     @State private var waveformError: String?
     @State private var zoom: Double = 1
     @State private var lastMarked: String?
-    @State private var division: CGRect?
+    private struct WorkspaceRegions: Equatable {
+        var division: CGRect?
+        var occlusions: [CGRect] = []
+    }
+
+    @State private var regions = WorkspaceRegions()
+    @State private var statusFrame: CGRect?
     @State private var hinge: WorkspaceHingePose?
     @State private var orientation: UIInterfaceOrientation = .unknown
     @State private var showsTransportDetails = false
@@ -61,9 +69,6 @@ struct TrackWorkspace: View {
         Group {
             if #available(iOS 27.1, *) {
                 workspace
-                    .onGeometryChange(for: CGRect?.self) { proxy in
-                        proxy.reservedRegions(kind: .division).first(where: \.isActive)?.frame
-                    } action: { division = $0 }
                     .onHingeChange { _, context in
                         // A fold can change without resizing the window. Switch
                         // interaction modes once per pose, never once per degree.
@@ -79,7 +84,7 @@ struct TrackWorkspace: View {
                 workspace
             }
         }
-        .background { WorkspaceOrientationReader(orientation: $orientation).allowsHitTesting(false).accessibilityHidden(true) }
+        .background { WorkspaceOrientationReader(orientation: $orientation, statusFrame: $statusFrame).allowsHitTesting(false).accessibilityHidden(true) }
         .sheet(item: $editingCue) { cue in
             CueEditorSheet(track: track, cue: cue, tags: store.project.availableTags) { updated in store.updateCue(updated) }
                 .onAppear { DebugLog.shared.record("navigation", "cue_editor.open") }
@@ -142,37 +147,64 @@ struct TrackWorkspace: View {
         GeometryReader { proxy in
             let placement = WorkspaceTransportPlacement(hinge: hinge, orientation: orientation,
                                                         isPhone: UIDevice.current.userInterfaceIdiom == .phone)
-            let fold = hinge == .partiallyOpen || hinge == nil ? division : nil
-            WorkspaceTransportDock(placement: placement) {
-                GeometryReader { content in
-                    let layout = WorkspaceLayout(size: content.size, regularWidth: horizontalSizeClass == .regular && !typeSize.isAccessibilitySize,
-                                                 division: fold, isPad: UIDevice.current.userInterfaceIdiom == .pad)
-                    workspaceContent(layout, size: content.size)
-                        .onChange(of: layout.diagnosticName, initial: true) { _, name in
-                            DebugLog.shared.record("workspace", "layout", details: [
-                                "mode": name, "widthPoints": String(Int(content.size.width)),
-                                "heightPoints": String(Int(content.size.height))
-                            ])
-                        }
-                }
-            } transport: {
+            Group {
                 if placement == .bottom {
-                    bottomTransport
-                } else {
-                    let rail = WorkspaceRightRailSpace(windowWidth: proxy.size.width, division: fold)
-                    HStack(spacing: 0) {
-                        Color.clear.frame(width: rail.leftClearance).accessibilityHidden(true)
-                        rightTransport(height: proxy.size.height, width: rail.width, division: fold)
-                            .environment(\.layoutDirection, direction)
-                        Color.clear.frame(width: rail.rightClearance).accessibilityHidden(true)
+                    WorkspaceTransportDock(placement: .bottom) {
+                        GeometryReader { content in
+                            contentPane(size: content.size, division: nil)
+                        }
+                    } transport: {
+                        bottomTransport
                     }
-                    .environment(\.layoutDirection, .leftToRight)
+                } else {
+                    sideWorkspace(safeSize: proxy.size)
                 }
             }
             .onChange(of: placement, initial: true) { _, edge in
                 DebugLog.shared.record("workspace", "transport", details: ["placement": edge.rawValue])
             }
         }
+    }
+
+    private func sideWorkspace(safeSize: CGSize) -> some View {
+        // MainView has already respected the physical left inset or inserted the iPad sidebar.
+        // Expand only this workspace into its right gutter and above/below its safe content.
+        let insets = UIEdgeInsets(top: windowInsets.top, left: 0, bottom: windowInsets.bottom, right: windowInsets.right)
+        let full = CGSize(width: safeSize.width + insets.right, height: safeSize.height + insets.top + insets.bottom)
+        let fold = hinge == .partiallyOpen || hinge == nil ? regions.division : nil
+        let geometry = WorkspaceRailGeometry(size: full, safeInsets: insets, division: fold, occlusions: regions.occlusions,
+                                             statusFrame: statusFrame?.offsetBy(dx: 0, dy: insets.top),
+                                             hasSideStatusColumn: hinge != nil)
+        return WorkspaceSideDock(geometry: geometry) {
+            contentPane(size: geometry.contentFrame.size, division: geometry.contentDivision)
+        } transport: {
+            rightTransport(height: geometry.controlsFrame.height, width: geometry.controlsFrame.width,
+                           division: geometry.controlsDivision)
+        }
+        .frame(width: full.width, height: full.height)
+        .background {
+            if #available(iOS 27.1, *) {
+                Color.clear.onGeometryChange(for: WorkspaceRegions.self) { proxy in
+                    WorkspaceRegions(division: proxy.reservedRegions(kind: .division, layoutDirectionBehavior: .fixed)
+                        .first(where: \.isActive)?.frame,
+                                     occlusions: proxy.reservedRegions(kind: .occlusion, layoutDirectionBehavior: .fixed)
+                        .filter(\.isActive).map(\.frame))
+                } action: { regions = $0 }
+            }
+        }
+        .offset(y: -insets.top)
+        .frame(width: safeSize.width, height: safeSize.height, alignment: direction == .rightToLeft ? .topTrailing : .topLeading)
+    }
+
+    private func contentPane(size: CGSize, division: CGRect?) -> some View {
+        let layout = WorkspaceLayout(size: size, regularWidth: horizontalSizeClass == .regular && !typeSize.isAccessibilitySize,
+                                     division: division, isPad: UIDevice.current.userInterfaceIdiom == .pad)
+        return workspaceContent(layout, size: size)
+            .onChange(of: layout.diagnosticName, initial: true) { _, name in
+                DebugLog.shared.record("workspace", "layout", details: [
+                    "mode": name, "widthPoints": String(Int(size.width)), "heightPoints": String(Int(size.height))
+                ])
+            }
     }
 
     @ViewBuilder private func workspaceContent(_ layout: WorkspaceLayout, size: CGSize) -> some View {
@@ -494,14 +526,48 @@ struct TrackWorkspace: View {
                          rate: track.rate, zoom: zoom, isLoading: waveformIsLoading, message: waveformError,
                          seek: playback.seek(to:))
                 .frame(height: height)
-            Slider(value: Binding(
-                get: { Double(min(track.durationFrames, max(track.firstPlayableFrame, playback.positionFrame))) },
-                set: { playback.scrub(to: Int64($0)) }
-            ), in: Double(track.firstPlayableFrame)...Double(max(1, track.durationFrames)), step: 1,
-                   onEditingChanged: { editing in if !editing { playback.finishScrub() } })
-            .tint(CueTheme.trace)
-            .accessibilityLabel("Track position")
-            .accessibilityValue(Timecode.formatPosition(playback.positionFrame, rate: track.rate))
+            positionSlider.accessibilityLabel("Track position")
+        }
+    }
+
+    private var positionSlider: some View {
+        Slider(value: Binding(
+            get: { Double(min(track.durationFrames, max(track.firstPlayableFrame, playback.positionFrame))) },
+            set: { playback.scrub(to: Int64($0)) }
+        ), in: Double(track.firstPlayableFrame)...Double(max(1, track.durationFrames)), step: 1,
+               onEditingChanged: { editing in if !editing { playback.finishScrub() } })
+        .tint(CueTheme.trace)
+        .accessibilityValue(Timecode.formatPosition(playback.positionFrame, rate: track.rate))
+    }
+
+    private var railTimecode: some View {
+        let clock = Timecode.format(track.timecodeStartFrames + playback.positionFrame, rate: track.rate)
+        return ViewThatFits(in: .horizontal) {
+            Text(verbatim: clock).fixedSize()
+            VStack(spacing: 0) {
+                Text(verbatim: String(clock.prefix(5)))
+                Text(verbatim: String(clock.suffix(5)))
+            }
+            .lineLimit(1).minimumScaleFactor(0.6)
+        }
+        .font(.system(.caption, design: .monospaced).weight(.semibold))
+        .foregroundStyle(CueTheme.accent)
+        .padding(.horizontal, 2)
+        .frame(height: railClockHeight)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Transport timecode").accessibilityValue(clock)
+        .accessibilityIdentifier("transportTimecode")
+    }
+
+    private var railSeek: some View {
+        GeometryReader { proxy in
+            positionSlider
+                .environment(\.layoutDirection, .leftToRight)
+                .accessibilityLabel("Seek playback")
+                .accessibilityIdentifier("transportSeek")
+                .frame(width: max(0, proxy.size.height - 8), height: 44)
+                .rotationEffect(.degrees(90))
+                .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
         }
     }
 
@@ -625,7 +691,7 @@ struct TrackWorkspace: View {
         }
         return VStack(spacing: 0) {
             if let fold {
-                railSection(height: fold.minY, controls: 2) {
+                railSection(height: fold.minY, controls: 2, includesTimeline: true) {
                     startControl
                     previousControl
                 }
@@ -637,7 +703,7 @@ struct TrackWorkspace: View {
                     statusControl
                 }
             } else {
-                railSection(height: height, controls: needsLink ? 6 : 5) {
+                railSection(height: height, controls: needsLink ? 6 : 5, includesTimeline: true) {
                     startControl
                     previousControl
                     playControl
@@ -649,18 +715,28 @@ struct TrackWorkspace: View {
         }
         .buttonStyle(.plain)
         .frame(width: width).frame(maxHeight: .infinity)
-        .background(CueTheme.panel)
-        .accessibilityElement(children: .contain).accessibilityIdentifier("transportRight")
     }
 
-    @ViewBuilder private func railSection<Controls: View>(height: CGFloat, controls: Int,
+    @ViewBuilder private func railSection<Controls: View>(height: CGFloat, controls: Int, includesTimeline: Bool = false,
                                                           @ViewBuilder buttons: () -> Controls) -> some View {
-        let stack = VStack(spacing: 0, content: buttons)
-        if height < CGFloat(controls) * 44 {
-            ScrollView { stack }
+        let minimumHeight = CGFloat(controls) * 44 + (includesTimeline ? railClockHeight + 88 : 0)
+        let availableHeight = max(minimumHeight, height)
+        let freeHeight = availableHeight - minimumHeight
+        let spacing = includesTimeline ? min(8, freeHeight / CGFloat(controls + 3)) : freeHeight / CGFloat(controls + 1)
+        let section = VStack(spacing: spacing) {
+            if includesTimeline {
+                railTimecode
+                railSeek
+            }
+            buttons()
+        }
+        .padding(.vertical, spacing)
+        .frame(height: availableHeight)
+        if height < minimumHeight {
+            ScrollView { section }
                 .frame(height: max(0, height)).clipped()
         } else {
-            stack.frame(height: height)
+            section
         }
     }
 

@@ -70,7 +70,7 @@ After reconnecting an interface, open **Audio outputs** and check its jack assig
 - Compact layout stacks timeline, cue buttons, and cue list.
 - Wider layout places the cue list beside media and timeline.
 - A partially open Duo can place the monitor and editing controls on opposite sides of the hinge.
-- Playback controls stay on the right edge. On a fully open iPhone Duo in portrait, they run horizontally along the bottom.
+- The full-height playback column sits on the right, beneath the Duo’s system controls. It shows absolute timecode, a vertical seek slider, start, previous and next frame, play/pause, and playback status. Drag down to seek forward. On a fully open iPhone Duo in portrait, the transport runs along the bottom and the waveform has a horizontal seek slider.
 - A wide iPad window keeps the track list visible beside the timeline and cues. Narrow windows stack the workspace controls.
 - Import one audio or video file per track through Files.
 - Zoom, seek, and step through the decoded music waveform. Selecting a recorded stripe excludes that channel from the waveform and the music mix.

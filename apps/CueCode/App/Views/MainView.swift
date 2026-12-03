@@ -54,7 +54,9 @@ struct MainView: View {
                                 Divider()
                             }
                             if let track = store.selectedTrack {
-                                TrackWorkspace(track: track, browseProjects: browseProjectLibrary, browseTracks: {
+                                TrackWorkspace(track: track,
+                                               windowInsets: UIEdgeInsets(workspaceInsets: proxy.safeAreaInsets, layoutDirection: direction),
+                                               browseProjects: browseProjectLibrary, browseTracks: {
                                     if sidebarWidth != nil {
                                         hidesTrackSidebar.toggle()
                                         showsTracks = false

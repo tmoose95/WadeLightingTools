@@ -236,20 +236,38 @@ struct CuePointsImportView: View {
     }
 }
 
-struct CuePointsExportMenu: View {
-    let selectedTrack: UUID?
-    let exportCSV: (UUID?) -> Void
+struct ProjectExportMenu: View {
+    let selectedTrackID: UUID?
+    let exportCueSheet: () -> Void
+    let exportCuePointsCSV: (UUID?) -> Void
     let exportFolder: () -> Void
 
     var body: some View {
-        Menu("Export for CuePoints", systemImage: "square.and.arrow.up") {
-            Button("Current Track CSV") { if let selectedTrack { exportCSV(selectedTrack) } }
-                .disabled(selectedTrack == nil)
+        Menu {
+            Section("CodeCues") {
+                Button("Project Cue Sheet CSV", action: exportCueSheet)
+                    .accessibilityIdentifier("exportCueSheetCSV")
+            }
+            Section("CuePoints") {
+                Button("Current Track CSV") {
+                    if let selectedTrackID { exportCuePointsCSV(selectedTrackID) }
+                }
+                .disabled(selectedTrackID == nil)
                 .accessibilityIdentifier("exportCuePointsTrackCSV")
-            Button("Whole Project CSV") { exportCSV(nil) }
-                .accessibilityIdentifier("exportCuePointsProjectCSV")
-            Button("Export Folder with Media…", systemImage: "folder", action: exportFolder)
-                .accessibilityIdentifier("exportCuePointsMediaFolder")
+                Button("Whole Project CSV") { exportCuePointsCSV(nil) }
+                    .accessibilityIdentifier("exportCuePointsProjectCSV")
+                Button("Folder with Media…", systemImage: "folder", action: exportFolder)
+                    .accessibilityIdentifier("exportCuePointsMediaFolder")
+            }
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: "square.and.arrow.up").font(.body)
+                Text("Export").font(.caption2.weight(.medium))
+            }
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
         }
+        .accessibilityLabel("Export")
+        .accessibilityIdentifier("projectExportMenu")
     }
 }

@@ -18,6 +18,7 @@ struct TrackWorkspace: View {
     let exportFolder: () -> Void
     let openSettings: () -> Void
     @State private var editingCue: Cue?
+    @State private var cueToRename: CueLabelRename?
     @State private var showsTrackSettings = false
     @State private var showsAudioOutputs = false
     @State private var filterID: String?
@@ -83,6 +84,9 @@ struct TrackWorkspace: View {
             CueEditorSheet(track: track, cue: cue, tags: store.project.availableTags) { updated in store.updateCue(updated) }
                 .onAppear { DebugLog.shared.record("navigation", "cue_editor.open") }
         }
+        .sheet(item: $cueToRename) { target in
+            CueRenameSheet(target: target)
+        }
         .sheet(isPresented: $showsTrackSettings) {
             TrackSettingsSheet(track: track) { updated in store.updateTrack(updated) }
                 .onAppear { DebugLog.shared.record("navigation", "track_settings.open") }
@@ -122,6 +126,7 @@ struct TrackWorkspace: View {
             lastMarked = nil
             filterID = nil
             openSwipeCue = nil
+            cueToRename = nil
             zoom = 1
         }
         .onChange(of: filterID) { _, tagID in
@@ -224,6 +229,9 @@ struct TrackWorkspace: View {
             .accessibilityLabel("Project tracks")
             .accessibilityValue(track.name)
             Spacer(minLength: 0)
+            ProjectExportMenu(selectedTrackID: track.id, exportCueSheet: exportCues,
+                              exportCuePointsCSV: exportCuePoints, exportFolder: exportFolder)
+                .foregroundStyle(CueTheme.accent)
             Menu {
                 Button("Project tracks", systemImage: "music.note.list", action: browseTracks)
                 Button("Import media", systemImage: "plus", action: importMedia)
@@ -232,8 +240,6 @@ struct TrackWorkspace: View {
                     Button(track.mediaFilename == nil ? "Link Media…" : "Relink Media…", systemImage: "link", action: linkMedia)
                         .disabled(store.isImporting)
                 }
-                Button("Export cue sheet", systemImage: "square.and.arrow.up", action: exportCues)
-                CuePointsExportMenu(selectedTrack: track.id, exportCSV: exportCuePoints, exportFolder: exportFolder)
                 Button("Settings", systemImage: "gearshape", action: openSettings)
             } label: {
                 Image(systemName: "ellipsis").font(.headline)
@@ -760,6 +766,7 @@ struct TrackWorkspace: View {
                                    canEdit: !store.needsRecovery,
                                    seek: { playback.seek(to: cue.frame) },
                                    edit: { editingCue = cue },
+                                   rename: { beginRename(cue.id) },
                                    changeTag: { retag(cue, as: $0) },
                                    newTag: { beginNewTag(for: cue) },
                                    delete: { cueToDelete = cue })
@@ -779,6 +786,12 @@ struct TrackWorkspace: View {
     private func beginNewTag(for cue: Cue? = nil) {
         newTagCueID = cue?.id
         showsNewTag = true
+    }
+
+    private func beginRename(_ cueID: UUID) {
+        guard let projectID = store.activeProjectID, store.selectedTrackID == track.id,
+              let cue = store.selectedTrack?.cues.first(where: { $0.id == cueID }) else { return }
+        cueToRename = CueLabelRename(id: cueID, projectID: projectID, trackID: track.id, originalLabel: cue.label)
     }
 
     private func retag(_ cue: Cue, as tag: CueTag) {
@@ -830,6 +843,75 @@ struct TrackWorkspace: View {
     }
 }
 
+struct CueLabelRename: Identifiable {
+    let id: UUID
+    let projectID: UUID
+    let trackID: UUID
+    let originalLabel: String
+
+    func currentCue(in project: ShowProject, selectedTrackID: UUID?) -> Cue? {
+        guard project.id == projectID, selectedTrackID == trackID else { return nil }
+        return project.tracks.first(where: { $0.id == trackID })?.cues.first(where: { $0.id == id })
+    }
+
+    func renamed(_ current: Cue?, to text: String) -> Cue? {
+        guard var cue = current, cue.id == id, cue.label == originalLabel else { return nil }
+        let label = cue.cuePointsCSV == nil ? text.trimmingCharacters(in: .whitespacesAndNewlines) : text
+        guard label != cue.label, cue.cuePointsCSV != nil || !label.isEmpty else { return nil }
+        cue.label = label
+        return cue
+    }
+}
+
+private struct CueRenameSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var store: AppStore
+    let target: CueLabelRename
+    @State private var label: String
+
+    init(target: CueLabelRename) {
+        self.target = target
+        _label = State(initialValue: target.originalLabel)
+    }
+
+    private var currentCue: Cue? {
+        guard store.activeProjectID == target.projectID else { return nil }
+        return target.currentCue(in: store.project, selectedTrackID: store.selectedTrackID)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Cue label", text: $label)
+                    .accessibilityIdentifier("cueRenameLabel")
+                if let currentCue, currentCue.label != target.originalLabel {
+                    Text("This cue’s label changed. Reopen Rename Cue to use its latest label.")
+                } else if currentCue == nil {
+                    Text("This cue is no longer on the selected track.")
+                }
+            }
+            .navigationTitle("Rename Cue")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.accessibilityIdentifier("cueRenameCancel")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        guard !store.needsRecovery, let updated = target.renamed(currentCue, to: label) else { return }
+                        store.updateCue(updated)
+                        dismiss()
+                    }
+                    .disabled(store.needsRecovery || target.renamed(currentCue, to: label) == nil)
+                    .accessibilityIdentifier("cueRenameSave")
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .protectHandoffDraft()
+    }
+}
+
 private struct CueRow: View {
     @Binding var openSwipeCue: UUID?
     let cue: Cue
@@ -840,6 +922,7 @@ private struct CueRow: View {
     let canEdit: Bool
     let seek: () -> Void
     let edit: () -> Void
+    let rename: () -> Void
     let changeTag: (CueTag) -> Void
     let newTag: () -> Void
     let delete: () -> Void
@@ -891,7 +974,7 @@ private struct CueRow: View {
             .stroke(isCurrent ? CueTheme.accent.opacity(0.35) : .clear, lineWidth: 1))
         .contextMenu { if canEdit { actions } }
         .modifier(CueSwipeActions(openCue: $openSwipeCue, cueID: cue.id, canEdit: canEdit,
-                                  changeTag: { choosesTag = true }, delete: delete))
+                                  changeTag: { choosesTag = true }, rename: rename, delete: delete))
         .confirmationDialog("Change tag for cue \(cue.number)", isPresented: $choosesTag,
                             titleVisibility: .visible) {
             tagActions
@@ -903,7 +986,8 @@ private struct CueRow: View {
         Menu("Change Tag", systemImage: "tag") {
             tagActions
         }
-        Button("Edit Cue", systemImage: "pencil", action: edit)
+        Button("Rename Cue", systemImage: "pencil", action: rename)
+        Button("Edit Cue", systemImage: "slider.horizontal.3", action: edit)
         Button("Delete Cue", systemImage: "trash", role: .destructive, action: delete)
     }
 

@@ -267,6 +267,55 @@ final class AudioRenderTests: XCTestCase {
     }
 
     @MainActor
+    func testRenameOneCuePreservesSyncedFieldsSiblingAndSharedTagOnRelaunch() throws {
+        let cue = Cue(number: "1", label: "Wash", frame: 2)
+        let sibling = Cue(number: "2", label: "Wash", frame: 3)
+        let track = ShowTrack(durationFrames: 100, cues: [cue, sibling])
+        let project = ShowProject(tracks: [track])
+        let store = AppStore(projectDirectory: directory)
+        try store.cacheProject(project)
+        try store.openProject(project.id)
+        let target = CueLabelRename(id: cue.id, projectID: project.id, trackID: track.id, originalLabel: cue.label)
+        var synced = cue
+        synced.number = "1.3"
+        synced.frame = 24
+        synced.note = "New focus"
+        store.updateCue(synced)
+
+        let current = target.currentCue(in: store.project, selectedTrackID: store.selectedTrackID)
+        let renamed = try XCTUnwrap(target.renamed(current, to: "  Rooftop wash  "))
+        store.updateCue(renamed)
+        let reopened = AppStore(projectDirectory: directory)
+        var expected = synced
+        expected.label = "Rooftop wash"
+        XCTAssertEqual(reopened.selectedTrack?.cues, [expected, sibling])
+        XCTAssertEqual(reopened.project.availableTags, project.availableTags)
+    }
+
+    func testCueRenameRejectsStaleSelectionAndHonorsImportedLabelCells() throws {
+        let cue = Cue(label: "Wash")
+        let track = ShowTrack(cues: [cue])
+        let project = ShowProject(tracks: [track])
+        let target = CueLabelRename(id: cue.id, projectID: project.id, trackID: track.id, originalLabel: cue.label)
+        XCTAssertNil(target.currentCue(in: ShowProject(tracks: [track]), selectedTrackID: track.id))
+        XCTAssertNil(target.currentCue(in: project, selectedTrackID: UUID()))
+        XCTAssertNil(target.currentCue(in: project, selectedTrackID: nil))
+        XCTAssertNil(target.renamed(nil, to: "New"))
+        XCTAssertNil(target.renamed(cue, to: "  "))
+        XCTAssertNil(target.renamed(cue, to: cue.label))
+        var changed = cue
+        changed.label = "Concurrent label"
+        XCTAssertNil(target.renamed(changed, to: "New"))
+        var imported = cue
+        imported.cuePointsCSV = CuePointsCueMetadata(extras: ["Fade": "3"], originalType: "Lighting",
+                                                     importedTag: CueTag(kind: .lighting))
+        let blank = try XCTUnwrap(target.renamed(imported, to: ""))
+        XCTAssertEqual(blank.label, "")
+        XCTAssertEqual(blank.cuePointsCSV, imported.cuePointsCSV)
+        XCTAssertEqual(target.renamed(imported, to: "  new  ")?.label, "  new  ")
+    }
+
+    @MainActor
     func testImportPlayAndSeekReferenceVideoWithSilentAudio() async throws {
         let movie = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "Reference", withExtension: "mp4"))
         let store = AppStore(projectDirectory: directory.appendingPathComponent("VideoProject"))

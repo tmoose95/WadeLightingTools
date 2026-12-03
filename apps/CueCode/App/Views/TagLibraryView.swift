@@ -16,6 +16,15 @@ struct TagLibraryView: View {
             }
             .navigationTitle("Edit Tags")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    NavigationLink {
+                        TagEditorForm(tag: nil)
+                    } label: {
+                        Label("Add Tag", systemImage: "plus")
+                    }
+                    .labelStyle(.iconOnly)
+                    .accessibilityIdentifier("tagLibraryAddTag")
+                }
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
         }

@@ -172,14 +172,14 @@ struct ProjectLibraryView: View {
             .accessibilityIdentifier("libraryFolderRow." + folder.id.uuidString)
             folderMenu(folder)
         }
-        .swipeActions(edge: .leading) { moveAction(item).tint(.blue) }
+        .swipeActions(edge: .leading) { leadingActions(item) }
         .swipeActions(edge: .trailing) { deleteAction(item).tint(.red) }
     }
 
     private func folderMenu(_ folder: ProjectFolder) -> some View {
         let item = LibraryItem.folder(folder.id, folder.name)
         return Menu {
-            Button("Rename Folder", systemImage: "pencil") { nameRequest = .renameFolder(folder.id, folder.name) }
+            renameAction(item, inMenu: true)
             moveAction(item, inMenu: true)
             deleteAction(item, inMenu: true)
         } label: { Image(systemName: "ellipsis.circle").frame(minWidth: 44, minHeight: 44) }
@@ -222,7 +222,7 @@ struct ProjectLibraryView: View {
             .accessibilityIdentifier("libraryProjectRow." + project.id.uuidString)
             .disabled(busy)
             Menu {
-                Button("Rename Project", systemImage: "pencil") { nameRequest = .renameProject(project.id, project.name) }
+                renameAction(item, inMenu: true)
                 moveAction(item, inMenu: true)
                 deleteAction(item, inMenu: true)
             } label: { Image(systemName: "ellipsis.circle").frame(minWidth: 44, minHeight: 44) }
@@ -230,8 +230,25 @@ struct ProjectLibraryView: View {
             .accessibilityLabel("Actions for project " + project.name)
             .disabled(busy)
         }
-        .swipeActions(edge: .leading) { moveAction(item).tint(.blue) }
+        .swipeActions(edge: .leading) { leadingActions(item) }
         .swipeActions(edge: .trailing) { deleteAction(item).tint(.red) }
+    }
+
+    @ViewBuilder private func leadingActions(_ item: LibraryItem) -> some View {
+        moveAction(item).tint(.blue)
+        renameAction(item).tint(.indigo)
+    }
+
+    private func renameAction(_ item: LibraryItem, inMenu: Bool = false) -> some View {
+        let title = item.isFolder ? "Rename Folder" : "Rename Project"
+        return Button(inMenu ? title : "Rename", systemImage: "pencil") {
+            switch item {
+            case .folder(let id, let name): nameRequest = .renameFolder(id, name)
+            case .project(let id, let name): nameRequest = .renameProject(id, name)
+            }
+        }
+        .accessibilityIdentifier(item.isFolder ? "libraryRenameFolder" : "libraryRenameProject")
+        .disabled(busy)
     }
 
     private func moveAction(_ item: LibraryItem, inMenu: Bool = false) -> some View {

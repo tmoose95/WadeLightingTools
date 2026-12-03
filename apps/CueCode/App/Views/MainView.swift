@@ -236,6 +236,13 @@ struct MainView: View {
                             Button("Done") { showsTracks = false }
                         }
                     }
+                    if !pinned {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            ProjectExportMenu(selectedTrackID: store.selectedTrack?.id, exportCueSheet: exportCSV,
+                                              exportCuePointsCSV: exportCuePointsCSV,
+                                              exportFolder: { chooseFile(.exportFolder(store.project.id)) })
+                        }
+                    }
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
                             Button("Import audio or video", systemImage: "plus") { chooseFile(.addMedia(store.activeProjectID)) }
@@ -243,11 +250,6 @@ struct MainView: View {
                                 showName = store.project.name
                                 showsRename = true
                             }
-                            Button("Export cue sheet", systemImage: "square.and.arrow.up") {
-                                exportCSV()
-                            }
-                            CuePointsExportMenu(selectedTrack: store.selectedTrackID, exportCSV: exportCuePointsCSV,
-                                                exportFolder: { chooseFile(.exportFolder(store.project.id)) })
                             Button("Settings", systemImage: "gearshape") { showsSettings = true }
                             Button("About CodeCues", systemImage: "info.circle") {
                                 showsAbout = true

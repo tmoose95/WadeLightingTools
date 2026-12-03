@@ -1,8 +1,7 @@
 import SwiftUI
 
 enum CueSwipeSide {
-    case changeTag, delete
-    var sign: CGFloat { self == .changeTag ? 1 : -1 }
+    case leading, trailing
 }
 
 struct CueSwipeActions: ViewModifier {
@@ -11,13 +10,18 @@ struct CueSwipeActions: ViewModifier {
     let cueID: UUID
     let canEdit: Bool
     let changeTag: () -> Void
+    let rename: () -> Void
     let delete: () -> Void
     @State private var revealed: CueSwipeSide?
     @State private var rowWidth: CGFloat = 0
     @GestureState private var drag: CGSize = .zero
     private let actionWidth: CGFloat = 82
 
-    private var start: CGFloat { openCue == cueID ? (revealed?.sign ?? 0) * actionWidth : 0 }
+    private var leadingWidth: CGFloat { min(rowWidth, actionWidth * 2) }
+    private var start: CGFloat {
+        guard openCue == cueID, let revealed else { return 0 }
+        return revealed == .leading ? leadingWidth : -min(rowWidth, actionWidth)
+    }
     private var forward: CGFloat { direction == .rightToLeft ? -1 : 1 }
 
     private func offset(_ translation: CGSize) -> CGFloat {
@@ -26,8 +30,7 @@ struct CueSwipeActions: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        let shift = max(-rowWidth, min(rowWidth, offset(drag)))
-        let side: CueSwipeSide = shift >= 0 ? .changeTag : .delete
+        let shift = max(-rowWidth, min(leadingWidth, offset(drag)))
         content
             .background(CueTheme.panel)
             .overlay {
@@ -36,28 +39,30 @@ struct CueSwipeActions: ViewModifier {
                 }
             }
             .offset(x: shift * forward)
-            .background(alignment: side == .changeTag ? .leading : .trailing) {
-                if canEdit && abs(shift) > 0 {
-                    Button { perform(side) } label: {
-                        VStack(spacing: 3) {
-                            Image(systemName: side == .delete ? "trash" : "tag")
-                            Text(side == .delete ? "Delete" : "Change Tag").font(.caption.weight(.semibold))
-                        }
-                        .fixedSize()
-                        .frame(width: abs(shift))
-                        .frame(maxHeight: .infinity)
-                        .clipped()
-                        .foregroundStyle(.white)
-                        .background(side == .delete ? Color.red : Color.indigo)
+            .background(alignment: shift >= 0 ? .leading : .trailing) {
+                if canEdit && shift > 0 {
+                    HStack(spacing: 0) {
+                        actionButton("Change Tag", symbol: "tag", color: .indigo,
+                                     identifier: "cueSwipeChangeTag", action: changeTag)
+                        actionButton("Rename Cue", symbol: "pencil", color: .blue,
+                                     identifier: "cueSwipeRename", action: rename)
                     }
-                    .buttonStyle(.plain)
+                    .frame(width: leadingWidth)
+                    .frame(width: shift, alignment: .leading)
+                    .clipped()
+                } else if canEdit && shift < 0 {
+                    actionButton("Delete", symbol: "trash", color: .red,
+                                 identifier: "cueSwipeDelete", action: delete)
+                        .frame(width: -shift)
+                        .clipped()
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 12))
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { rowWidth = $0 }
             .simultaneousGesture(swipe, including: canEdit ? .all : .subviews)
-            .accessibilityAction(named: "Change Tag") { if canEdit { perform(.changeTag) } }
-            .accessibilityAction(named: "Delete Cue") { if canEdit { perform(.delete) } }
+            .accessibilityAction(named: "Change Tag") { perform(changeTag) }
+            .accessibilityAction(named: "Rename Cue") { perform(rename) }
+            .accessibilityAction(named: "Delete Cue") { perform(delete) }
     }
 
     private var swipe: some Gesture {
@@ -67,9 +72,9 @@ struct CueSwipeActions: ViewModifier {
                 guard abs(event.translation.width) > 1.3 * abs(event.translation.height) else { return }
                 let end = offset(event.translation)
                 guard abs(end) > actionWidth * 0.45 else { close(); return }
-                let side: CueSwipeSide = end > 0 ? .changeTag : .delete
-                if rowWidth > 0 && abs(end) >= max(112, min(rowWidth * 0.65, 245)) {
-                    perform(side)
+                let side: CueSwipeSide = end > 0 ? .leading : .trailing
+                if side == .trailing && rowWidth > 0 && abs(end) >= max(112, min(rowWidth * 0.65, 245)) {
+                    perform(delete)
                 } else {
                     withAnimation(.snappy) {
                         revealed = side
@@ -86,11 +91,24 @@ struct CueSwipeActions: ViewModifier {
         }
     }
 
-    private func perform(_ side: CueSwipeSide) {
-        close()
-        switch side {
-        case .changeTag: changeTag()
-        case .delete: delete()
+    private func actionButton(_ title: LocalizedStringKey, symbol: String, color: Color,
+                              identifier: String, action: @escaping () -> Void) -> some View {
+        Button { perform(action) } label: {
+            VStack(spacing: 3) {
+                Image(systemName: symbol)
+                Text(title).font(.caption.weight(.semibold))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .foregroundStyle(.white)
+            .background(color)
         }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private func perform(_ action: () -> Void) {
+        guard canEdit else { return }
+        close()
+        action()
     }
 }

@@ -309,7 +309,7 @@ final class WorkspaceLayoutTests: XCTestCase {
 
     @MainActor
     func testMarkerLaneSeeksToExactNearestCueAtDifferentZooms() {
-        let waveform = WaveformView(samples: [], durationFrames: 950, preRollFrames: 50,
+        let waveform = WaveformView(overview: .empty, durationFrames: 950, preRollFrames: 50,
                                     positionFrame: 99,
                                     cues: [Cue(frame: -15), Cue(frame: 454), Cue(frame: 460)],
                                     rate: .fps25, zoom: 1, isLoading: false, message: nil,
@@ -319,6 +319,38 @@ final class WorkspaceLayoutTests: XCTestCase {
         XCTAssertEqual(waveform.frame(at: CGPoint(x: 18, y: 10), canvasWidth: 1000), -15)
         XCTAssertEqual(waveform.frame(at: CGPoint(x: 500, y: 60), canvasWidth: 1000), 450)
         XCTAssertEqual(waveform.frame(at: CGPoint(x: 750, y: 16), canvasWidth: 1000), 700)
+    }
+
+    func testWaveformAxisKeepsFrameLocationsAndVisiblePCMWindowsAlignedAt128x() throws {
+        // 3s pre-roll, 120s of music, physical display pixels one third of a point wide.
+        let overview = WaveformAxis(duration: 3_000, preRoll: 75, width: 640)
+        let zoomed = WaveformAxis(duration: 3_000, preRoll: 75, width: 640 * 128)
+        let pixel: CGFloat = 1.0 / 3
+        for axis in [overview, zoomed] {
+            for frame: Int64 in [-75, -1, 0, 1, 1_281, 2_999, 3_000] {
+                XCTAssertEqual(axis.seekFrame(x: axis.x(frame: frame)), frame)
+            }
+            let zero = axis.x(frame: 0)
+            XCTAssertNil(axis.mediaRange(x: 0, to: zero - pixel, rate: .fps25))
+            let crossing = try XCTUnwrap(axis.mediaRange(x: zero - pixel, to: zero + pixel, rate: .fps25))
+            XCTAssertEqual(crossing.lowerBound, 0)
+            XCTAssertGreaterThan(crossing.upperBound, 0)
+            let end = try XCTUnwrap(axis.mediaRange(x: axis.width - pixel, to: axis.width + pixel, rate: .fps25))
+            XCTAssertEqual(end.upperBound, 120, accuracy: 0.000_000_1)
+            XCTAssertNil(axis.mediaRange(x: axis.width, to: axis.width + pixel, rate: .fps25))
+        }
+        func pixelRange(_ axis: WaveformAxis) throws -> Range<Double> {
+            let x = axis.x(frame: 1_281)
+            return try XCTUnwrap(axis.mediaRange(x: x, to: x + pixel, rate: .fps25))
+        }
+        let coarse = try pixelRange(overview), fine = try pixelRange(zoomed)
+        XCTAssertEqual(fine.lowerBound, 1_281.0 / 25.0, accuracy: 0.000_000_1)
+        XCTAssertEqual(fine.upperBound - fine.lowerBound,
+                       (coarse.upperBound - coarse.lowerBound) / 128, accuracy: 0.000_000_1)
+        let seam: CGFloat = 512 * 50 // An interior tile boundary far from the start of the file.
+        let left = try XCTUnwrap(zoomed.mediaRange(x: seam - pixel, to: seam, rate: .fps25))
+        let right = try XCTUnwrap(zoomed.mediaRange(x: seam, to: seam + pixel, rate: .fps25))
+        XCTAssertEqual(left.upperBound, right.lowerBound)
     }
 
     func testOuterDisplayAndUnfoldedStudioUseTheAvailableWindow() {

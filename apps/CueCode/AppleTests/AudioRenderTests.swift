@@ -184,6 +184,80 @@ final class AudioRenderTests: XCTestCase {
         }
     }
 
+    func testZoomedWaveformSeparatesTransientsAndPreservesSignedLevel() async throws {
+        let input = try source(rate: 48_000, channels: 1) { _, sample in
+            switch sample {
+            case 12_048: return 0.625
+            case 12_480: return -0.75
+            case 18_000: return 1     // Exactly at the detail window's exclusive end.
+            default: return 0
+            }
+        }
+        let overview = try await WaveformAnalyzer.envelope(url: input, bins: 8)
+        XCTAssertEqual(overview.peaks[2], WaveformPeak(minimum: -0.75, maximum: 0.625))
+        let detail = try await WaveformAnalyzer.envelope(url: input, bins: 128, seconds: 0.25..<0.375)
+        XCTAssertEqual(detail.range, 0.25..<0.375)
+        XCTAssertEqual(detail.peaks.count, 128)
+        XCTAssertEqual(detail.peaks[1], WaveformPeak(minimum: 0, maximum: 0.625))
+        XCTAssertEqual(detail.peaks[10], WaveformPeak(minimum: -0.75, maximum: 0))
+        XCTAssertEqual(detail.peak(from: 0.27, to: 0.375), .silence)
+        XCTAssertEqual(detail.peak(from: 0.25, to: 0.375), overview.peaks[2])
+        XCTAssertNil(detail.peak(from: 0.375, to: 0.5))
+        XCTAssertNil(detail.peak(from: -.infinity, to: 0))
+    }
+
+    func testWaveformWindowsIsolateStripeAndKeepOppositeStereoPolarity() async throws {
+        let stereo = try source(rate: 48_000) { channel, _ in channel == 0 ? 0.875 : -0.25 }
+        let interval = 0.3..<0.35
+        let all = try await WaveformAnalyzer.envelope(url: stereo, bins: 48, seconds: interval)
+        XCTAssertEqual(all.peaks, Array(repeating: WaveformPeak(minimum: -0.25, maximum: 0.875), count: 48))
+        let leftStripe = try await WaveformAnalyzer.envelope(url: stereo, bins: 48, seconds: interval, stripe: .left)
+        XCTAssertEqual(leftStripe.peaks, Array(repeating: WaveformPeak(minimum: -0.25, maximum: -0.25), count: 48))
+        let rightStripe = try await WaveformAnalyzer.envelope(url: stereo, bins: 48, seconds: interval, stripe: .right)
+        XCTAssertEqual(rightStripe.peaks, Array(repeating: WaveformPeak(minimum: 0.875, maximum: 0.875), count: 48))
+        let onlyLTC = try await WaveformAnalyzer.envelope(url: stereo, bins: 48, seconds: interval, stripe: .left,
+                                                         isolatesAllMusic: true)
+        XCTAssertEqual(onlyLTC.peaks, Array(repeating: .silence, count: 48))
+    }
+
+    func testCompressedAudioWaveformReadsTheRequestedMediaWindow() async throws {
+        let sourceURL = try source(rate: 48_000, channels: 1) { _, sample in
+            sample < 24_000 ? 0 : 0.5 * sinf(Float(sample) * 2 * .pi * 440 / 48_000)
+        }
+        let sourceFile = try AVAudioFile(forReading: sourceURL)
+        let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: sourceFile.processingFormat,
+                                                frameCapacity: AVAudioFrameCount(sourceFile.length)))
+        try sourceFile.read(into: pcm)
+        let compressed = directory.appendingPathComponent("Waveform detail.m4a")
+        do {
+            let output = try AVAudioFile(forWriting: compressed, settings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000,
+                AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 128_000
+            ])
+            try output.write(from: pcm)
+        }
+        let quiet = try await WaveformAnalyzer.envelope(url: compressed, bins: 32, seconds: 0.10..<0.20)
+        let loud = try await WaveformAnalyzer.envelope(url: compressed, bins: 32, seconds: 0.65..<0.85)
+        let quietPeak = try XCTUnwrap(quiet.peak(from: 0.10, to: 0.20))
+        let loudPeak = try XCTUnwrap(loud.peak(from: 0.65, to: 0.85))
+        XCTAssertLessThan(max(abs(quietPeak.minimum), abs(quietPeak.maximum)), 0.02)
+        XCTAssertLessThan(loudPeak.minimum, -0.35)
+        XCTAssertGreaterThan(loudPeak.maximum, 0.35)
+    }
+
+    func testWaveformBoundsRequestsToMediaAndCapsDetailStorage() async throws {
+        let input = try source(rate: 48_000, channels: 1) { _, _ in 0.25 }
+        let excessive = try await WaveformAnalyzer.envelope(url: input, bins: .max, seconds: -1..<2)
+        XCTAssertEqual(excessive.range, 0..<1)
+        XCTAssertEqual(excessive.peaks.count, 16_384)
+        let clipped = try await WaveformAnalyzer.envelope(url: input, bins: 16_000, seconds: 0.875..<5)
+        XCTAssertEqual(clipped.range, 0.875..<1)
+        XCTAssertEqual(clipped.peaks.count, 6_000)   // One native sample per bin at maximum detail.
+        XCTAssertTrue(clipped.peaks.allSatisfy { $0 == WaveformPeak(minimum: 0.25, maximum: 0.25) })
+        let outside = try await WaveformAnalyzer.envelope(url: input, bins: 64, seconds: 1..<1.5)
+        XCTAssertTrue(outside.peaks.isEmpty)
+    }
+
     func testMonoStripeAndMissingOutputAreRejectedBeforePlayback() async throws {
         let input = try source(rate: 48_000, channels: 1) { _, _ in 0.5 }
         var track = ShowTrack(durationFrames: 30, audioRouting: .tcRight)

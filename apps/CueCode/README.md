@@ -4,7 +4,7 @@ Native iPhone and iPad programming workspace by Aaron Wade / WadeLightingTools.
 
 CodeCues is for breaking down tracks, placing programming cues, and playing media with configurable LTC timecode and audio routing. It uses an original interface and implementation inspired by the workflow discussed for CuePoints.
 
-**Version 0.5.0 (6).** The app targets iOS and iPadOS 17 and later. Use Xcode 27.1 or later to build with the Duo layout APIs.
+**Version 0.5.0 (7).** The app targets iOS and iPadOS 17 and later. Use Xcode 27.1 or later to build with the Duo layout APIs.
 
 ## Generator
 
@@ -78,6 +78,7 @@ After reconnecting an interface, open **Audio outputs** and check its jack assig
 - Swipe left on a cue to reveal **Delete** or swipe right for **Change Tag**. Tap the ellipsis to use the same actions or edit the cue details. Deletion asks for confirmation.
 - Open **Projects** to create a named project, rename one, or switch to another. Import tracks from Files after opening the project they belong to.
 - Create a folder in **Projects** to group shows. Each project can belong to one folder. Move a project back to the top level to remove it from a folder. Deleting a folder returns its projects to the top level.
+- Swipe left on a project or folder to reveal **Delete**. Swipe right on a project to choose its destination. Swipe right on a folder to choose an existing project to move into it. Project swipes work both at the top level and inside a folder.
 - Choose **Delete Project** and confirm the project name to remove its tracks and cues from the library. CodeCues also removes its own project-specific media copies on that device. Original recordings in Files, older shared media, and existing iCloud history are retained. With iCloud handoff enabled on devices running build 6 or later, folder changes and project deletions sync between them.
 - Save locally after each validated edit.
 - Export UTF-8 CSV with proper quoting and spreadsheet-formula protection.

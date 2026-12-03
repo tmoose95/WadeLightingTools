@@ -158,7 +158,7 @@ def main() -> None:
         "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
         "CODE_SIGN_STYLE": "Automatic",
         "CODE_SIGN_ENTITLEMENTS": "App/CueCode.entitlements",
-        "CURRENT_PROJECT_VERSION": "6",
+        "CURRENT_PROJECT_VERSION": "7",
         "DEVELOPMENT_TEAM": "",
         "ENABLE_PREVIEWS": "YES",
         "GENERATE_INFOPLIST_FILE": "NO",

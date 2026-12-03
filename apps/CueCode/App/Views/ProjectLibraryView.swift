@@ -8,8 +8,8 @@ struct ProjectLibraryView: View {
     let openSettings: () -> Void
 
     @State private var nameRequest: LibraryNameRequest?
-    @State private var moving: HandoffProjectChoice?
-    @State private var deletion: LibraryDeletion?
+    @State private var moving: LibraryItem?
+    @State private var deletion: LibraryItem?
     @State private var opening: UUID?
     @State private var modifying = false
     @State private var libraryError: String?
@@ -49,10 +49,9 @@ struct ProjectLibraryView: View {
                 }
             }
         }
-        .sheet(item: $moving) { project in
-            MoveProjectSheet(projectName: project.name, folders: folders,
-                             currentFolder: store.organization.folderID(for: project.id)) { destination in
-                try await handoff.moveProject(project.id, to: destination)
+        .sheet(item: $moving) { item in
+            MoveProjectSheet(item: item) { projectID, destination in
+                try await handoff.moveProject(projectID, to: destination)
                 moving = nil
             }
         }
@@ -148,7 +147,8 @@ struct ProjectLibraryView: View {
     }
 
     private func folderRow(_ folder: ProjectFolder, projectCount: Int) -> some View {
-        HStack(spacing: 6) {
+        let item = LibraryItem.folder(folder.id, folder.name)
+        return HStack(spacing: 6) {
             Button { path = [folder.id] } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "folder.fill").foregroundStyle(CueTheme.accent).accessibilityHidden(true)
@@ -163,14 +163,19 @@ struct ProjectLibraryView: View {
                 .frame(minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("libraryFolderRow." + folder.id.uuidString)
             folderMenu(folder)
         }
+        .swipeActions(edge: .leading) { moveAction(item).tint(.blue) }
+        .swipeActions(edge: .trailing) { deleteAction(item).tint(.red) }
     }
 
     private func folderMenu(_ folder: ProjectFolder) -> some View {
-        Menu {
+        let item = LibraryItem.folder(folder.id, folder.name)
+        return Menu {
             Button("Rename Folder", systemImage: "pencil") { nameRequest = .renameFolder(folder.id, folder.name) }
-            Button("Delete Folder…", systemImage: "trash", role: .destructive) { deletion = .folder(folder.id, folder.name) }
+            moveAction(item, inMenu: true)
+            deleteAction(item, inMenu: true)
         } label: { Image(systemName: "ellipsis.circle").frame(minWidth: 44, minHeight: 44) }
         .buttonStyle(.borderless)
         .accessibilityLabel("Actions for folder " + folder.name)
@@ -178,7 +183,8 @@ struct ProjectLibraryView: View {
     }
 
     private func projectRow(_ project: HandoffProjectChoice) -> some View {
-        HStack(spacing: 6) {
+        let item = LibraryItem.project(project.id, project.name)
+        return HStack(spacing: 6) {
             Button {
                 opening = project.id
                 Task {
@@ -207,20 +213,34 @@ struct ProjectLibraryView: View {
                 }.padding(.vertical, 4).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("libraryProjectRow." + project.id.uuidString)
             .disabled(busy)
             Menu {
                 Button("Rename Project", systemImage: "pencil") { nameRequest = .renameProject(project.id, project.name) }
-                Button("Move Project…", systemImage: "folder") { moving = project }
-                Button("Delete Project…", systemImage: "trash", role: .destructive) { deletion = .project(project.id, project.name) }
+                moveAction(item, inMenu: true)
+                deleteAction(item, inMenu: true)
             } label: { Image(systemName: "ellipsis.circle").frame(minWidth: 44, minHeight: 44) }
             .buttonStyle(.borderless)
             .accessibilityLabel("Actions for project " + project.name)
             .disabled(busy)
         }
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button("Delete", systemImage: "trash", role: .destructive) { deletion = .project(project.id, project.name) }
-            Button("Move", systemImage: "folder") { moving = project }.tint(.blue)
+        .swipeActions(edge: .leading) { moveAction(item).tint(.blue) }
+        .swipeActions(edge: .trailing) { deleteAction(item).tint(.red) }
+    }
+
+    private func moveAction(_ item: LibraryItem, inMenu: Bool = false) -> some View {
+        Button(inMenu ? "Move Project…" : "Move Project", systemImage: "folder") { moving = item }
+            .accessibilityIdentifier(item.isFolder ? "libraryMoveIntoFolder" : "libraryMoveProject")
+            .disabled(busy)
+    }
+
+    private func deleteAction(_ item: LibraryItem, inMenu: Bool = false) -> some View {
+        // Only the confirmation deletes. A full swipe must leave the row available on Cancel.
+        Button(inMenu ? item.button + "…" : "Delete", systemImage: "trash", role: inMenu ? .destructive : nil) {
+            deletion = item
         }
+        .accessibilityIdentifier(item.isFolder ? "libraryDeleteFolder" : "libraryDeleteProject")
+        .disabled(busy)
     }
 
     private func perform(_ change: @escaping @MainActor () async throws -> Void) {
@@ -234,7 +254,7 @@ struct ProjectLibraryView: View {
     }
 }
 
-private enum LibraryDeletion: Identifiable {
+private enum LibraryItem: Identifiable {
     case project(UUID, String), folder(UUID, String)
 
     var id: UUID {
@@ -242,6 +262,10 @@ private enum LibraryDeletion: Identifiable {
     }
     var name: String {
         switch self { case .project(_, let name), .folder(_, let name): name }
+    }
+    var isFolder: Bool {
+        if case .folder = self { return true }
+        return false
     }
     var button: String {
         switch self { case .project: "Delete Project"; case .folder: "Delete Folder" }
@@ -342,45 +366,89 @@ private struct LibraryNameForm: View {
 
 private struct MoveProjectSheet: View {
     @Environment(\.dismiss) private var dismiss
-    let projectName: String
-    let folders: [ProjectFolder]
-    let currentFolder: UUID?
-    let submit: (UUID?) async throws -> Void
-    @State private var moving = false
+    @EnvironmentObject private var store: AppStore
+    @EnvironmentObject private var handoff: ProjectHandoffSync
+    let item: LibraryItem
+    let submit: (UUID, UUID?) async throws -> Void
+    @State private var saving = false
     @State private var errorText: String?
 
     var body: some View {
         NavigationStack {
             List {
-                Section("Move “\(projectName)” to") {
-                    destination("Projects", id: nil)
-                    ForEach(folders) { folder in destination(folder.name, id: folder.id) }
+                switch item {
+                case .project(let id, let name):
+                    Section("Move “\(name)” to") {
+                        destination("Projects", id: nil, projectID: id)
+                        ForEach(store.organization.folders) { folder in
+                            destination(folder.name, id: folder.id, projectID: id)
+                        }
+                    }
+                case .folder(let id, let name):
+                    projectsToMove(into: id, name: name)
                 }
                 if let errorText { Text(errorText).foregroundStyle(.red) }
             }
             .navigationTitle("Move Project")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(moving) } }
+            .accessibilityIdentifier("libraryMoveSheet")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(saving)
+                }
+            }
         }
-        .interactiveDismissDisabled(moving)
+        .interactiveDismissDisabled(saving)
     }
 
-    private func destination(_ name: String, id: UUID?) -> some View {
-        Button {
-            moving = true
-            Task {
-                defer { moving = false }
-                do { try await submit(id) }
-                catch { errorText = error.localizedDescription }
+    @ViewBuilder
+    private func projectsToMove(into folder: UUID, name: String) -> some View {
+        let eligible = handoff.projects.filter { store.organization.folderID(for: $0.id) != folder }
+        if eligible.isEmpty {
+            ContentUnavailableView("No projects to move", systemImage: "folder",
+                description: Text("Projects outside “\(name)” will appear here."))
+                .accessibilityIdentifier("libraryMoveEmpty")
+        } else {
+            Section("Move a project into “\(name)”") {
+                ForEach(eligible) { project in
+                    let originID = store.organization.folderID(for: project.id)
+                    let origin = store.organization.folders.first(where: { $0.id == originID })?.name ?? "Projects"
+                    Button { save(project.id, to: folder) } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(project.name)
+                            Text(origin).font(.caption).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    }
+                    .disabled(saving)
+                    .accessibilityIdentifier("moveSourceProject." + project.id.uuidString)
+                }
             }
-        } label: {
+        }
+    }
+
+    private func destination(_ name: String, id: UUID?, projectID: UUID) -> some View {
+        let current = store.organization.folderID(for: projectID) == id
+        return Button { save(projectID, to: id) } label: {
             HStack {
                 Label(name, systemImage: id == nil ? "tray.full" : "folder")
                 Spacer()
-                if currentFolder == id { Image(systemName: "checkmark").accessibilityLabel("Current location") }
+                if current { Image(systemName: "checkmark").accessibilityLabel("Current location") }
             }
             .contentShape(Rectangle())
         }
-        .disabled(moving || currentFolder == id)
+        .disabled(saving || current)
+        .accessibilityIdentifier("moveDestination." + (id?.uuidString ?? "root"))
+    }
+
+    private func save(_ projectID: UUID, to destination: UUID?) {
+        guard !saving else { return }
+        saving = true
+        errorText = nil
+        Task {
+            defer { saving = false }
+            do { try await submit(projectID, destination) }
+            catch { errorText = error.localizedDescription }
+        }
     }
 }

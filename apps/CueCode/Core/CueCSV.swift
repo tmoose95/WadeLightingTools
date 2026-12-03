@@ -24,7 +24,7 @@ public enum CueCSV {
         return rows.map { $0.map(quoted).joined(separator: ",") }.joined(separator: "\r\n") + "\r\n"
     }
 
-    private static func protected(_ value: String) -> String {
+    static func protected(_ value: String) -> String {
         // Formula markers can be hidden behind leading spaces/control characters.
         let meaningful = value.unicodeScalars.drop(while: {
             CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0)
@@ -39,7 +39,7 @@ public enum CueCSV {
         return value
     }
 
-    private static func quoted(_ value: String) -> String {
+    static func quoted(_ value: String) -> String {
         // Normalize embedded line breaks as well as record separators.
         let normalized = value.replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")

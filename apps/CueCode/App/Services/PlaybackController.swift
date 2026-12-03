@@ -93,7 +93,7 @@ final class PlaybackController: ObservableObject {
         }
         let previousFrame = currentFrame()
         let savedPosition: Int64
-        if sameTrack, isAwaitingDownload, let previousRate = track?.rate {
+        if sameTrack, isAwaitingDownload || track?.mediaFilename == nil, let previousRate = track?.rate {
             if previousFrame < 0 {
                 let secondsBeforeMusic = Double(previousFrame.magnitude) / previousRate.framesPerSecond
                 savedPosition = -newTrack.rate.frames(forSeconds: secondsBeforeMusic)
@@ -129,6 +129,10 @@ final class PlaybackController: ObservableObject {
         guard let url else {
             if pending {
                 record("waiting_for_cloud_media")
+                return
+            }
+            if newTrack.mediaFilename == nil {
+                record("cue_only_track")
                 return
             }
             record("media_unavailable")

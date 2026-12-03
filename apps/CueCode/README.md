@@ -4,7 +4,7 @@ Native iPhone and iPad programming workspace by Aaron Wade / WadeLightingTools.
 
 CodeCues is for breaking down tracks, placing programming cues, and playing media with configurable LTC timecode and audio routing. It uses an original interface and implementation inspired by the workflow discussed for CuePoints.
 
-**Version 0.5.0 (7).** The app targets iOS and iPadOS 17 and later. Use Xcode 27.1 or later to build with the Duo layout APIs.
+**Version 0.6.0 (10).** The app targets iOS and iPadOS 17 and later. Use Xcode 27.1 or later to build with the Duo layout APIs.
 
 ## Generator
 
@@ -70,21 +70,45 @@ After reconnecting an interface, open **Audio outputs** and check its jack assig
 - Compact layout stacks timeline, cue buttons, and cue list.
 - Wider layout places the cue list beside media and timeline.
 - A partially open Duo can place the monitor and editing controls on opposite sides of the hinge.
+- The full-height playback column sits on the right, beneath the Duo’s system controls. It shows absolute timecode, a vertical seek slider, start, previous and next frame, play/pause, and playback status. Drag down to seek forward. On a fully open iPhone Duo in portrait, the transport runs along the bottom and the waveform has a horizontal seek slider.
 - A wide iPad window keeps the track list visible beside the timeline and cues. Narrow windows stack the workspace controls.
 - Import one audio or video file per track through Files.
 - Zoom, seek, and step through the decoded music waveform. Selecting a recorded stripe excludes that channel from the waveform and the music mix.
-- Mark cues with the five built-in tags or create your own project tags. Use the pencil beside **New Tag** to edit a tag's name, icon, or color across the project. The CSV Department column uses its current name.
+- Mark cues with the five built-in tags or create your own project tags. Use **New Tag** in the workspace, or tap the pencil to open **Edit Tags** and use **+** there. Select an existing tag to edit its name, icon, or color across the project. The CSV Department column uses its current name.
 - Tap a cue’s tag or row to seek to its exact frame. Tapping a dot in the waveform’s marker lane also seeks to the cue.
-- Swipe left on a cue to reveal **Delete** or swipe right for **Change Tag**. Tap the ellipsis to use the same actions or edit the cue details. Deletion asks for confirmation.
+- Swipe right on a cue for **Change Tag** or **Rename Cue**. Rename changes just that cue’s label. Swipe left for **Delete**, which asks for confirmation. Tap the ellipsis to edit cue details.
 - Open **Projects** to create a named project, rename one, or switch to another. Import tracks from Files after opening the project they belong to.
 - Create a folder in **Projects** to group shows. Each project can belong to one folder. Move a project back to the top level to remove it from a folder. Deleting a folder returns its projects to the top level.
-- Swipe left on a project or folder to reveal **Delete**. Swipe right on a project to choose its destination. Swipe right on a folder to choose an existing project to move into it. Project swipes work both at the top level and inside a folder.
+- Swipe right on a project or folder for **Rename** or **Move Project**. Move lets you choose a destination for a project or choose a project to move into a folder. Swipe left for **Delete**. Project swipes also work inside folders.
 - Choose **Delete Project** and confirm the project name to remove its tracks and cues from the library. CodeCues also removes its own project-specific media copies on that device. Original recordings in Files, older shared media, and existing iCloud history are retained. With iCloud handoff enabled on devices running build 6 or later, folder changes and project deletions sync between them.
 - Save locally after each validated edit.
 - Export UTF-8 CSV with proper quoting and spreadsheet-formula protection.
 - A fresh installation starts with an empty library. Existing practice projects and their edits remain available after updating.
 
 There are no console command, OSC firing, GO, show-calling, or show-operation features.
+
+## Exchange cue lists with CuePoints
+
+1. In CuePoints on the Mac, choose **File → Export → Spreadsheet**, select the tracks and cue types, choose **Single Cuelist** and **CSV**, and export. To bring recordings along, use **File → Save As Bundle** in an empty folder. The bundle contains a sibling folder named `CP_Media_Bundle`.
+2. In CodeCues, open **Projects → Import CuePoints CSV**. Select the CSV, name the new project, and review its tracks. The Generic export omits the frame rate and music start. Enter the timecode of each track’s first media frame, which can precede its first cue. CodeCues also accepts the CuePoints Full Export column names and reads the supplied frame rates.
+3. To attach recordings, choose the bundle folder or its `CP_Media_Bundle` folder during review. CodeCues copies unique filename matches into the project. You can import cues with media missing and use **Link Media** on a track later. CodeCues supports 24, 25 and 30 fps non-drop-frame.
+4. Tap **Export** in the workspace or track list. **Project Cue Sheet CSV** exports the CodeCues cue sheet. Under **CuePoints**, **Current Track CSV** prepares the selected track for the desktop importer, and **Whole Project CSV** includes cues from all tracks. **Folder with Media** saves both forms, the available recordings, and a **Track List.csv** with track order, frame rates, music starts and corresponding filenames. Existing exports keep their own folders.
+5. In CuePoints, select the destination track with the same music start and use **File → Import CuePoints From File → To Current Track Comma Separated**. Choose its individual sheet. In **Match Columns**, set the frame rate and review the mappings below. Leave **Rename track on import** off to retain the destination name. **Merge** adds the returned cues alongside the existing ones. **Replace** replaces that track’s cue list.
+
+| CuePoints import field | Generic heading | Full Export heading |
+| --- | --- | --- |
+| Timecode | Position | Cue Point Position |
+| CuePoint type | Type | Marker Type |
+| Cue number | Cue No | Cue Point Lighting Cue Number |
+| Cue label | Label | Cue Point Label |
+| Cue note | Notes | Cue Point Notes |
+| Cue fade | Fade | Cue Point Split Fade Time |
+
+The exchange preserves the track names and cue data present in the source CSV, including cue numbering, absolute frame addresses, labels, notes, marker types and supplied fade fields. A CuePoints export can omit tracks with no cue rows. Its native project settings and secondary media references are outside the CSV. CodeCues does not read or write native `.cptsp` projects.
+
+To verify returned cue numbers in CuePoints, reopen the saved project and show the **CUE** and **NOTE** columns. In a two-track test, the reopened project retained cue `11.5` at `01:00:01:03` and cue `12` at `02:00:00:03`, along with their edited labels, notes and marker types. CuePoints’ **Single Cuelist** CSV numbered those same rows `2` and `4` in setlist order. The stored programming cue numbers remained `11.5` and `12`.
+
+In CuePoints 2.0.33, **Save Template** saved marker presets only. The tested template contained no tracks, cues or media.
 
 ## Debug reports during testing
 

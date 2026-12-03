@@ -132,6 +132,8 @@ public struct Cue: Identifiable, Codable, Equatable, Sendable {
     /// Elapsed frame position relative to the beginning of this track.
     public var frame: Int64
     public var note: String
+    // Keep source-only columns attached to the cue UUID through edits and handoff.
+    var cuePointsCSV: CuePointsCueMetadata?
 
     public init(
         id: UUID = UUID(), number: String = "1", label: String = "New cue",
@@ -160,6 +162,7 @@ public struct ShowTrack: Identifiable, Codable, Equatable, Sendable {
     public var audioRouting: AudioRouting
     public var preRollEnabled: Bool
     public var preRollFrames: Int64
+    var cuePointsCSV: CuePointsTrackMetadata?
 
     /// Annotations retain their addresses when generated pre-roll is temporarily inactive.
     public var configuredPreRollFrames: Int64 {
@@ -191,7 +194,7 @@ public struct ShowTrack: Identifiable, Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, rate, durationFrames, timecodeStartFrames, mediaFilename, isVideo, cues
-        case audioRouting, preRollEnabled, preRollFrames
+        case audioRouting, preRollEnabled, preRollFrames, cuePointsCSV
     }
 
     public init(from decoder: Decoder) throws {
@@ -207,6 +210,7 @@ public struct ShowTrack: Identifiable, Codable, Equatable, Sendable {
         audioRouting = try values.decodeIfPresent(AudioRouting.self, forKey: .audioRouting) ?? .stereo
         preRollEnabled = try values.decodeIfPresent(Bool.self, forKey: .preRollEnabled) ?? false
         preRollFrames = try values.decodeIfPresent(Int64.self, forKey: .preRollFrames) ?? 0
+        cuePointsCSV = try values.decodeIfPresent(CuePointsTrackMetadata.self, forKey: .cuePointsCSV)
     }
 
     /// Equal-time cues preserve their insertion order.

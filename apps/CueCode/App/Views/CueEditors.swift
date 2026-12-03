@@ -1,44 +1,102 @@
 import SwiftUI
 
+struct CueEditorDraft {
+    let original: Cue
+    var number: String
+    var label: String
+    var tagID: String
+    var timecode: String
+    var note: String
+
+    init(track: ShowTrack, cue: Cue) {
+        original = cue
+        number = cue.number
+        label = cue.label
+        tagID = cue.tagID
+        timecode = Timecode.format(track.timecodeStartFrames + cue.frame, rate: track.rate)
+        note = cue.note
+    }
+
+    func editedCue(in track: ShowTrack, tags: [CueTag]) throws -> Cue {
+        let absolute = try Timecode.parse(timecode, rate: track.rate)
+        let originalClock = Timecode.format(track.timecodeStartFrames + original.frame, rate: track.rate)
+        let preRoll = track.configuredPreRollFrames
+        let day = track.rate.framesPerDay
+        var position = original.frame
+        // An unchanged end marker must not turn into frame zero on a 24-hour track.
+        if timecode != originalClock {
+            if track.cuePointsCSV != nil && track.mediaFilename == nil {
+                // A CSV has no media end. Reserve the clock addresses before music start for pre-roll.
+                let forward = (absolute - track.timecodeStartFrames + day) % day
+                position = forward >= day - preRoll ? forward - day : forward
+            } else {
+                position = absolute - track.timecodeStartFrames
+                if position < -preRoll { position += day }
+                if position > track.durationFrames { position -= day }
+                guard position >= -preRoll, position <= track.durationFrames else {
+                    throw CueEditorError.outsideTrackRange
+                }
+            }
+        }
+        var cue = original
+        if original.cuePointsCSV != nil {
+            // CuePoints text cells can be blank, contain padding, or hold alphanumeric identifiers.
+            cue.number = number
+            cue.label = label
+        } else {
+            cue.number = number.trimmingCharacters(in: .whitespacesAndNewlines)
+            cue.label = label.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cue.number.isEmpty, !cue.label.isEmpty else { throw CueEditorError.missingNumberOrLabel }
+        }
+        if tagID != original.tagID, let tag = tags.first(where: { $0.id == tagID }) { cue.assign(tag: tag) }
+        cue.frame = position
+        cue.note = note
+        return cue
+    }
+}
+
+private enum CueEditorError: String, LocalizedError {
+    case outsideTrackRange = "outside_track_range"
+    case missingNumberOrLabel = "missing_number_or_label"
+
+    var errorDescription: String? {
+        switch self {
+        case .outsideTrackRange: "That timecode is outside this track and its configured pre-roll."
+        case .missingNumberOrLabel: "Enter a cue number and label."
+        }
+    }
+}
+
 struct CueEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     let track: ShowTrack
     let tags: [CueTag]
-    let original: Cue
     let onSave: (Cue) -> Void
-    @State private var number: String
-    @State private var label: String
-    @State private var tagID: String
-    @State private var timecode: String
-    @State private var note: String
+    @State private var draft: CueEditorDraft
     @State private var validationError: String?
 
     init(track: ShowTrack, cue: Cue, tags: [CueTag], onSave: @escaping (Cue) -> Void) {
         self.track = track
         self.tags = tags
-        self.original = cue
         self.onSave = onSave
-        _number = State(initialValue: cue.number)
-        _label = State(initialValue: cue.label)
-        _tagID = State(initialValue: cue.tagID)
-        _timecode = State(initialValue: Timecode.format(track.timecodeStartFrames + cue.frame, rate: track.rate))
-        _note = State(initialValue: cue.note)
+        _draft = State(initialValue: CueEditorDraft(track: track, cue: cue))
     }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("Cue") {
-                    TextField("Number", text: $number).keyboardType(.decimalPad)
-                    TextField("Label", text: $label)
-                    Picker("Tag", selection: $tagID) {
+                    TextField("Number", text: $draft.number)
+                        .keyboardType(draft.original.cuePointsCSV == nil ? .decimalPad : .default)
+                    TextField("Label", text: $draft.label)
+                    Picker("Tag", selection: $draft.tagID) {
                         ForEach(tags) { tag in
                             Label(tag.displayName, systemImage: tag.symbolName).tag(tag.id)
                         }
                     }
                 }
                 Section {
-                    TextField("HH:MM:SS:FF", text: $timecode)
+                    TextField("HH:MM:SS:FF", text: $draft.timecode)
                         .font(.system(.title3, design: .monospaced))
                         .autocorrectionDisabled().textInputAutocapitalization(.never)
                     LabeledContent("Frame rate", value: track.rate.displayName)
@@ -48,7 +106,7 @@ struct CueEditorSheet: View {
                     Text("Enter the absolute timecode for this cue, including the track's start offset.")
                 }
                 Section("Notes") {
-                    TextEditor(text: $note).frame(minHeight: 120)
+                    TextEditor(text: $draft.note).frame(minHeight: 120)
                 }
                 if let validationError {
                     Section { Text(validationError).foregroundStyle(.red) }
@@ -66,37 +124,11 @@ struct CueEditorSheet: View {
 
     private func save() {
         do {
-            let absolute = try Timecode.parse(timecode, rate: track.rate)
-            let originalClock = Timecode.format(track.timecodeStartFrames + original.frame, rate: track.rate)
-            var position = absolute - track.timecodeStartFrames
-            // An unchanged end marker must not turn into frame zero on a 24-hour track.
-            if timecode == originalClock {
-                position = original.frame
-            } else {
-                if position < -track.configuredPreRollFrames { position += track.rate.framesPerDay }
-                if position > track.durationFrames { position -= track.rate.framesPerDay }
-            }
-            guard position >= -track.configuredPreRollFrames, position <= track.durationFrames else {
-                DebugLog.shared.record("validation", "cue_rejected", details: ["reason": "outside_track_range"])
-                validationError = "That timecode is outside this track and its configured pre-roll."
-                return
-            }
-            guard !number.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                DebugLog.shared.record("validation", "cue_rejected", details: ["reason": "missing_number_or_label"])
-                validationError = "Enter a cue number and label."
-                return
-            }
-            var cue = original
-            cue.number = number.trimmingCharacters(in: .whitespacesAndNewlines)
-            cue.label = label.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let tag = tags.first(where: { $0.id == tagID }) { cue.assign(tag: tag) }
-            cue.frame = position
-            cue.note = note
-            onSave(cue)
+            onSave(try draft.editedCue(in: track, tags: tags))
             dismiss()
         } catch {
-            DebugLog.shared.record("validation", "cue_rejected", details: diagnosticErrorFields(error))
+            let details = (error as? CueEditorError).map { ["reason": $0.rawValue] } ?? diagnosticErrorFields(error)
+            DebugLog.shared.record("validation", "cue_rejected", details: details)
             validationError = error.localizedDescription
         }
     }

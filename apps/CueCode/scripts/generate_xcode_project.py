@@ -53,6 +53,7 @@ def main() -> None:
     sources.append("CoreC/CueCodeLTC.c")
     support = [
         "App/Info.plist",
+        "App/CueCode.entitlements",
         "App/PrivacyInfo.xcprivacy",
         "App/CueCode-Bridging-Header.h",
         "CoreC/include/CueCodeLTC.h",
@@ -93,7 +94,7 @@ def main() -> None:
             file_type = "sourcecode.c.c"
         elif path.endswith(".h"):
             file_type = "sourcecode.c.h"
-        elif path.endswith((".plist", ".xcprivacy")):
+        elif path.endswith((".plist", ".xcprivacy", ".entitlements")):
             file_type = "text.plist.xml"
         else:
             file_type = "folder.assetcatalog"
@@ -156,14 +157,15 @@ def main() -> None:
         "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
         "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
         "CODE_SIGN_STYLE": "Automatic",
-        "CURRENT_PROJECT_VERSION": "3",
+        "CODE_SIGN_ENTITLEMENTS": "App/CueCode.entitlements",
+        "CURRENT_PROJECT_VERSION": "4",
         "DEVELOPMENT_TEAM": "",
         "ENABLE_PREVIEWS": "YES",
         "GENERATE_INFOPLIST_FILE": "NO",
         "HEADER_SEARCH_PATHS": ["$(inherited)", "$(SRCROOT)/CoreC/include"],
         "INFOPLIST_FILE": "App/Info.plist",
         "LD_RUNPATH_SEARCH_PATHS": ["$(inherited)", "@executable_path/Frameworks"],
-        "MARKETING_VERSION": "0.2.1",
+        "MARKETING_VERSION": "0.3.0",
         "PRODUCT_BUNDLE_IDENTIFIER": "com.wadelightingtools.CueCode",
         "PRODUCT_NAME": "$(TARGET_NAME)",
         "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator",

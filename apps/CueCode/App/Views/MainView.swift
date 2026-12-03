@@ -6,7 +6,10 @@ struct MainView: View {
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var playback: PlaybackController
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
     @StateObject private var diagnostics = DebugReportSettings()
+    @StateObject private var handoff = ProjectHandoffSync()
     @State private var showsImporter = false
     @State private var importSettings: ImportedTrack?
     @State private var showsRename = false
@@ -15,52 +18,44 @@ struct MainView: View {
     @State private var showName = ""
     @State private var exportItem: ExportItem?
     @State private var showsTracks = false
+    @State private var hidesTrackSidebar = false
     @State private var trackToDelete: ShowTrack?
 
     var body: some View {
-        ZStack {
-            CueTheme.backdrop.ignoresSafeArea()
-            if let track = store.selectedTrack {
-                TrackWorkspace(track: track, browseTracks: { showsTracks = true },
-                               importMedia: { showsImporter = true }, exportCues: exportCSV,
-                               openSettings: { showsSettings = true })
-                    .accessibilityHidden(showsTracks)
-                    .allowsHitTesting(!showsTracks)
-            }
-            if showsTracks || store.selectedTrack == nil {
-                NavigationStack {
-                    sidebar
-                        .navigationTitle("CueCode")
-                        .toolbar {
-                            if store.selectedTrack != nil {
-                                ToolbarItem(placement: .cancellationAction) {
-                                    Button("Done") { showsTracks = false }
-                                }
+        GeometryReader { proxy in
+            let regularWidth = horizontalSizeClass == .regular && !typeSize.isAccessibilitySize
+            let sidebarWidth = WorkspaceLayout.trackSidebarWidth(window: proxy.size, isPad: UIDevice.current.userInterfaceIdiom == .pad,
+                                                                 regularWidth: regularWidth)
+            let pinned = sidebarWidth != nil && !hidesTrackSidebar && store.selectedTrack != nil
+            let presentsTracks = store.selectedTrack == nil || (showsTracks && !pinned)
+            ZStack {
+                CueTheme.backdrop.ignoresSafeArea()
+                HStack(spacing: 0) {
+                    if pinned, let width = sidebarWidth {
+                        trackNavigation(pinned: true)
+                            .frame(width: width)
+                            .accessibilityIdentifier("projectTrackSidebar")
+                        Divider()
+                    }
+                    if let track = store.selectedTrack {
+                        TrackWorkspace(track: track, browseTracks: {
+                            if sidebarWidth != nil {
+                                hidesTrackSidebar.toggle()
+                                showsTracks = false
+                            } else {
+                                showsTracks = true
                             }
-                            ToolbarItem(placement: .topBarTrailing) {
-                                Menu {
-                                    Button("Import audio or video", systemImage: "plus") {
-                                        showsImporter = true
-                                    }
-                                    Button("Rename project", systemImage: "pencil") {
-                                        showName = store.project.name
-                                        showsRename = true
-                                    }
-                                    Button("Export cue sheet", systemImage: "square.and.arrow.up") {
-                                        exportCSV()
-                                    }
-                                    Button("Settings", systemImage: "gearshape") { showsSettings = true }
-                                    Button("About CueCode", systemImage: "info.circle") {
-                                        showsAbout = true
-                                    }
-                                } label: {
-                                    Image(systemName: "ellipsis.circle")
-                                }
-                                .accessibilityLabel("Project actions")
-                            }
-                            ToolbarItem(placement: .bottomBar) { EditButton() }
-                        }
+                        }, importMedia: { showsImporter = true }, exportCues: exportCSV, openSettings: { showsSettings = true })
+                    }
                 }
+                .accessibilityHidden(presentsTracks)
+                .allowsHitTesting(!presentsTracks)
+                if presentsTracks {
+                    trackNavigation(pinned: false)
+                }
+            }
+            .onChange(of: pinned) { _, visible in
+                if visible { showsTracks = false }
             }
         }
         .overlay(alignment: .top) {
@@ -71,7 +66,15 @@ struct MainView: View {
                     .allowsHitTesting(false)
             }
         }
-        .onAppear { diagnostics.attach(store: store, playback: playback) }
+        .onAppear {
+            diagnostics.attach(store: store, playback: playback)
+            handoff.attach(store: store, playback: playback)
+        }
+        .task(id: scenePhase) { if scenePhase == .active { await handoff.foreground() } }
+        .onChange(of: store.project) { _, _ in handoff.projectChanged() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSUbiquityIdentityDidChange)) { _ in
+            Task { try? await handoff.synchronize() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .cueCodeDebugLogError)) { notification in
             diagnostics.errorMessage = notification.userInfo?["message"] as? String
         }
@@ -101,6 +104,7 @@ struct MainView: View {
                 UIApplication.shared.isIdleTimerDisabled = false
             }
             if phase == .background {
+                handoff.background()
                 Task {
                     do { try await DebugLog.shared.flush() }
                     catch { diagnostics.reportFailure(error) }
@@ -134,7 +138,9 @@ struct MainView: View {
         }
         .sheet(item: $exportItem) { item in ShareSheet(url: item.url) }
         .sheet(isPresented: $showsAbout) { AboutView() }
-        .sheet(isPresented: $showsSettings) { DiagnosticsSettingsView().environmentObject(diagnostics) }
+        .sheet(isPresented: $showsSettings) {
+            DiagnosticsSettingsView().environmentObject(diagnostics).environmentObject(handoff)
+        }
         .sheet(item: $importSettings) { imported in
             TrackSettingsSheet(track: imported.track, importNotice: imported.notice) { store.updateTrack($0) }
         }
@@ -165,6 +171,42 @@ struct MainView: View {
             }
         } message: {
             Text(store.errorMessage ?? playback.errorMessage ?? "")
+        }
+    }
+
+    private func trackNavigation(pinned: Bool) -> some View {
+        NavigationStack {
+            sidebar
+                .navigationTitle(pinned ? "Tracks" : "CueCode")
+                .toolbar {
+                    if !pinned && store.selectedTrack != nil {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { showsTracks = false }
+                        }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            Button("Import audio or video", systemImage: "plus") {
+                                showsImporter = true
+                            }
+                            Button("Rename project", systemImage: "pencil") {
+                                showName = store.project.name
+                                showsRename = true
+                            }
+                            Button("Export cue sheet", systemImage: "square.and.arrow.up") {
+                                exportCSV()
+                            }
+                            Button("Settings", systemImage: "gearshape") { showsSettings = true }
+                            Button("About CueCode", systemImage: "info.circle") {
+                                showsAbout = true
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                        }
+                        .accessibilityLabel(pinned ? "Track library actions" : "Project actions")
+                    }
+                    ToolbarItem(placement: .bottomBar) { EditButton() }
+                }
         }
     }
 
@@ -248,6 +290,7 @@ struct MainView: View {
         } else {
             playback.pause()
         }
+        handoff.selectionLoaded()
     }
 
     private func exportCSV() {

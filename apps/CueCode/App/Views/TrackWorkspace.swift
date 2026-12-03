@@ -113,11 +113,14 @@ struct TrackWorkspace: View {
     private var workspace: some View {
         GeometryReader { proxy in
             let layout = WorkspaceLayout(size: proxy.size, regularWidth: horizontalSizeClass == .regular && !typeSize.isAccessibilitySize,
-                                         division: partiallyOpen == false ? nil : division)
+                                         division: partiallyOpen == false ? nil : division,
+                                         isPad: UIDevice.current.userInterfaceIdiom == .pad)
             Group {
                 switch layout {
                 case .studio:
                     studio(size: proxy.size)
+                case .tablet:
+                    tablet(size: proxy.size)
                 case .book(let firstWidth, let gap):
                     HStack(spacing: gap) {
                         foldMonitor.frame(width: firstWidth)
@@ -296,6 +299,34 @@ struct TrackWorkspace: View {
             .frame(width: min(380, width * 0.40))
             ScrollView { cuePanel }
         }
+    }
+
+    private func tablet(size: CGSize) -> some View {
+        let cueWidth = min(400, max(245, size.width * 0.31))
+        let timelineWidth = size.width - cueWidth - 48
+        return VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 16) {
+                titleBar
+                signalControls.fixedSize(horizontal: true, vertical: false)
+            }
+            HStack(alignment: .top, spacing: 16) {
+                ScrollView {
+                    VStack(spacing: 14) {
+                        monitor(wide: timelineWidth >= 600, waveformHeight: min(210, max(112, size.height * 0.23)))
+                        transportBar
+                        markPanel
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("tabletTimeline")
+                ScrollView { cuePanel }
+                    .frame(width: cueWidth)
+                    .accessibilityIdentifier("tabletCueList")
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("tabletWorkspace")
     }
 
     private var foldMonitor: some View {

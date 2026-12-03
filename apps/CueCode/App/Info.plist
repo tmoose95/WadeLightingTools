@@ -24,6 +24,18 @@
     <true/>
     <key>ITSAppUsesNonExemptEncryption</key>
     <false/>
+    <key>NSUbiquitousContainers</key>
+    <dict>
+        <key>iCloud.com.wadelightingtools.CueCode</key>
+        <dict>
+            <key>NSUbiquitousContainerName</key>
+            <string>CueCode</string>
+            <key>NSUbiquitousContainerIsDocumentScopePublic</key>
+            <false/>
+            <key>NSUbiquitousContainerSupportedFolderLevels</key>
+            <string>Any</string>
+        </dict>
+    </dict>
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>

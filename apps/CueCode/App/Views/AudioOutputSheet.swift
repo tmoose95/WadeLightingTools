@@ -132,6 +132,7 @@ struct AudioOutputSheet: View {
                 routing.includeConnectedOutputs(count)
             }
         }
+        .protectHandoffDraft()
     }
 
     private func channelName(_ index: Int) -> String? {

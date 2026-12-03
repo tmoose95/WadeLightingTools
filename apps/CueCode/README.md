@@ -1,10 +1,10 @@
 # CueCode
 
-Native iPhone programming workspace by Aaron Wade / WadeLightingTools.
+Native iPhone and iPad programming workspace by Aaron Wade / WadeLightingTools.
 
 CueCode is for breaking down tracks, placing programming cues, and playing media with configurable LTC timecode and audio routing. It uses an original interface and implementation inspired by the workflow discussed for CuePoints.
 
-**Version 0.2.1 (3).** The app targets iOS 17 and later. Use Xcode 27.1 or later to build with the Duo layout APIs.
+**Version 0.3.0 (4).** The app targets iOS and iPadOS 17 and later. Use Xcode 27.1 or later to build with the Duo layout APIs.
 
 ## Generator
 
@@ -69,6 +69,7 @@ Active LTC requires a wired route. Built-in speakers and wireless routes are blo
 - Compact layout stacks timeline, cue buttons, and cue list.
 - Wider layout places the cue list beside media and timeline.
 - A partially open Duo can place the monitor and editing controls on opposite sides of the hinge.
+- A wide iPad window keeps the track list visible beside the timeline and cues. Narrow windows stack the workspace controls.
 - Import one audio or video file per track through Files.
 - Zoom, seek, and step through the decoded music waveform. Selecting a recorded stripe excludes that channel from the waveform and the music mix.
 - Mark cues with the five built-in tags or create your own project tags. Custom tags are available across tracks and appear by name in the CSV Department column.
@@ -88,6 +89,14 @@ Open the workspace’s **…** menu, choose **Settings**, then tap **Save Debug 
 The report contains a timestamped event history across launches and a snapshot of the selected track, timecode, channel assignments, levels, route and transport. Events include media import, waveform analysis, cue edits, playback, seeking, audio interruptions and errors. When iOS provides a crash or hang diagnostic on a later launch, CueCode records its reporting interval and call stack. Media bytes, project names and cue text stay out of the report.
 
 If the destination is temporarily unavailable, CueCode keeps its on-device event journal. Reopen the app to resume updating the linked file. **Change Folder** reconnects the report if the folder permission changes.
+
+## Pick up a project on another device
+
+Open **Settings → iCloud handoff** and enable **Sync projects with iCloud** on each device. Use the same Apple Account with iCloud Drive enabled. This opt-in sync includes imported media, track settings, cue edits and tags. Each device keeps its own debug-report folder authorization.
+
+On the first device, pause where you want to continue, tap **Sync Now**, and wait for **Up to date**. On the second device, a fresh practice installation can pick up the latest cloud project. If it already contains work, select the desired project in Settings. CueCode prepares the referenced media locally and opens the track paused at the saved frame. Output routing is checked against the hardware attached to the receiving device.
+
+You can keep editing offline. When iCloud is available, CueCode merges edits. If both devices changed the same field, open the conflict in Settings to review and choose a value. Allow iCloud time to upload and download large recordings.
 
 ## Audio implementation
 
@@ -168,11 +177,11 @@ Use the actual iPhone Duo, interface, cabling, and receiving console:
 
 ## Current boundaries
 
-- One current local project; CSV is a cue sheet, not a media/project archive.
+- One open project at a time. Settings lets you switch between projects available for handoff; CSV exports the cue sheet.
 - One primary media asset per track; the first audio track is decoded.
 - Mono/stereo source audio; unsupported multichannel sources are rejected.
 - The cue timeline and generator support 24, 25, and 30 fps non-drop. A file with no confirmed compatible clock needs manual timing review.
-- No MTC, Art-Net, external chase, NDI, or cloud sync in this version.
+- No MTC, Art-Net, external chase or NDI.
 - No console-specific project export or CuePoints-native project compatibility.
 - Routing preferences are stored per track in this first iteration.
 - Foreground operation; no background playback mode.

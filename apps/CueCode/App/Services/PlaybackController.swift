@@ -22,6 +22,9 @@ final class PlaybackController: ObservableObject {
     @Published private(set) var canOutputLTC = false
     @Published private(set) var routeDescription = "Connect an audio output."
     @Published var errorMessage: String?
+    /// Explicit transport actions checkpoint a playhead. Display timer ticks stay local.
+    var onHandoffPosition: ((HandoffPosition) -> Void)?
+    var handoffPosition: HandoffPosition { HandoffPosition(trackID: track?.id, frame: currentFrame()) }
 
     private var track: ShowTrack?
     private var sourceURL: URL?
@@ -181,7 +184,10 @@ final class PlaybackController: ObservableObject {
     func pause() {
         let wasPlaying = isPlaying
         pauseTransport()
-        if wasPlaying { record("paused", details: ["frame": String(positionFrame)]) }
+        if wasPlaying {
+            record("paused", details: ["frame": String(positionFrame)])
+            onHandoffPosition?(handoffPosition)
+        }
     }
 
     private func pauseTransport() {
@@ -201,12 +207,14 @@ final class PlaybackController: ObservableObject {
         pauseTransport()
         movePlayhead(to: track?.firstPlayableFrame ?? 0)
         record("stopped", details: ["frame": String(positionFrame)])
+        onHandoffPosition?(handoffPosition)
     }
 
     func seek(to frame: Int64) {
         let previous = currentFrame()
         movePlayhead(to: frame)
         record("seek", details: ["fromFrame": String(previous), "toFrame": String(positionFrame)])
+        onHandoffPosition?(HandoffPosition(trackID: track?.id, frame: positionFrame))
     }
 
     func scrub(to frame: Int64) {
@@ -218,6 +226,7 @@ final class PlaybackController: ObservableObject {
         guard let start = scrubStartFrame else { return }
         scrubStartFrame = nil
         record("scrub", details: ["fromFrame": String(start), "toFrame": String(positionFrame)])
+        onHandoffPosition?(HandoffPosition(trackID: track?.id, frame: positionFrame))
     }
 
     private func movePlayhead(to frame: Int64) {
@@ -235,6 +244,7 @@ final class PlaybackController: ObservableObject {
         let (sum, overflow) = currentFrame().addingReportingOverflow(frames)
         movePlayhead(to: overflow ? (frames > 0 ? (track?.durationFrames ?? 0) : (track?.firstPlayableFrame ?? 0)) : sum)
         record("step", details: ["frames": String(frames), "toFrame": String(positionFrame)])
+        onHandoffPosition?(handoffPosition)
     }
 
     func currentFrame() -> Int64 {
@@ -472,6 +482,7 @@ final class PlaybackController: ObservableObject {
                     self.player.pause()
                     self.isPlaying = false
                     self.positionFrame = self.track?.durationFrames ?? 0
+                    self.onHandoffPosition?(self.handoffPosition)
                     self.videoHasStarted = false
                     self.record("ended", details: ["frame": String(self.positionFrame)])
                 }

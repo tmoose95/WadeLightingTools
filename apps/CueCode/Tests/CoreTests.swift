@@ -52,7 +52,7 @@ final class CoreTests: XCTestCase {
 
     func testRejectsUnsupportedSchemaAndMediaTraversal() {
         var project = ShowProject.demo()
-        project.schemaVersion = 2
+        project.schemaVersion = 3
         XCTAssertThrowsError(try project.validated())
         project.schemaVersion = 1
         for filename in ["../song.wav", "/tmp/song.wav", "folder/song.wav", "..\\song.wav", "file:///song.wav", "%2e%2e%2fsong.wav", "", ".", "..", "song\u{0000}.wav"] {
@@ -176,6 +176,8 @@ final class CoreTests: XCTestCase {
         let project = ShowProject.demo()
         let data = try JSONEncoder().encode(project)
         var document = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        document["schemaVersion"] = 1
+        document.removeValue(forKey: "customTags")
         var tracks = try XCTUnwrap(document["tracks"] as? [[String: Any]])
         tracks[0].removeValue(forKey: "audioRouting")
         tracks[0].removeValue(forKey: "preRollEnabled")
@@ -183,9 +185,39 @@ final class CoreTests: XCTestCase {
         document["tracks"] = tracks
         let legacy = try JSONSerialization.data(withJSONObject: document)
         let decoded = try JSONDecoder().decode(ShowProject.self, from: legacy)
+        XCTAssertEqual(decoded.schemaVersion, 2)
+        XCTAssertEqual(decoded.availableTags.map(\.id), CueKind.allCases.map(\.rawValue))
+        XCTAssertEqual(decoded.tag(for: decoded.tracks[0].cues[0]), CueTag(kind: .lighting))
         XCTAssertEqual(decoded.tracks[0].audioRouting, .stereo)
         XCTAssertFalse(decoded.tracks[0].preRollEnabled)
         XCTAssertEqual(decoded.tracks[0].preRollFrames, 0)
         XCTAssertNoThrow(try decoded.validated())
+    }
+
+    func testCustomTagsKeepTheirIdentityInProjectFilesAndExportTheirNames() throws {
+        var project = ShowProject.demo()
+        let tag = try project.addCustomTag(named: "  =FX, \"left\"  ")
+        let second = try project.addCustomTag(named: "Pyro")
+        XCTAssertEqual(try project.addCustomTag(named: tag.displayName.lowercased()), tag)
+        XCTAssertEqual(try project.addCustomTag(named: " lighting "), CueTag(kind: .lighting))
+        XCTAssertEqual(project.customTags, [tag, second])
+        XCTAssertThrowsError(try project.addCustomTag(named: "  "))
+        XCTAssertThrowsError(try project.addCustomTag(named: "A\nB"))
+        project.tracks[0].cues[0].assign(tag: tag)
+        let restored = try JSONDecoder().decode(ShowProject.self, from: JSONEncoder().encode(project)).validated()
+        let cue = restored.tracks[0].cues[0]
+        XCTAssertEqual(cue.tagID, tag.id)
+        XCTAssertEqual(restored.tag(for: cue), tag)
+        XCTAssertEqual(restored.tracks[0].sortedCues.filter { $0.tagID == tag.id }.map(\.id), [cue.id])
+        XCTAssertTrue(CueCSV.export(project: restored).contains("\"'=FX, \"\"left\"\"\""))
+        var reassigned = cue
+        reassigned.assign(tag: second)
+        XCTAssertEqual(restored.tag(for: reassigned), second)
+        reassigned.assign(tag: CueTag(kind: .stage))
+        XCTAssertNil(reassigned.customTagID)
+        XCTAssertEqual(restored.tag(for: reassigned), CueTag(kind: .stage))
+        XCTAssertThrowsError(try ShowProject(tracks: restored.tracks).validated()) {
+            XCTAssertEqual($0 as? ProjectValidationError, .invalidTagReference)
+        }
     }
 }

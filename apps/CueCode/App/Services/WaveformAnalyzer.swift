@@ -5,8 +5,11 @@ import Foundation
 /// Builds a bounded waveform from real decoded audio. Source channels remain
 /// separate while measuring peaks so opposite-polarity stereo cannot cancel.
 enum WaveformAnalyzer {
-    static func samples(url: URL, bins: Int = 600, stripe: StripedChannel = .none) async throws -> [Float] {
+    static func samples(url: URL, bins: Int = 600, stripe: StripedChannel = .none,
+                        isolatesAllMusic: Bool = false) async throws -> [Float] {
         let count = min(max(1, bins), 8_192)
+        try Task.checkCancellation()
+        if isolatesAllMusic { return Array(repeating: 0, count: count) }
         let worker = Task.detached(priority: .utility) {
             try await decode(url: url, binCount: count, stripe: stripe)
         }

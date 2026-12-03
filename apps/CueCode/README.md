@@ -4,7 +4,7 @@ Native iPhone programming workspace by Aaron Wade / WadeLightingTools.
 
 CueCode is for breaking down tracks, placing programming cues, and playing media with configurable LTC timecode and audio routing. It uses an original interface and implementation inspired by the workflow discussed for CuePoints.
 
-**Development build 0.2.0 (2).** The app targets iOS 17 and later. Use Xcode 27.1 or later to build with the Duo layout APIs. Physical installation requires development signing.
+**Version 0.2.1 (3).** The app targets iOS 17 and later. Use Xcode 27.1 or later to build with the Duo layout APIs.
 
 ## Generator
 
@@ -20,7 +20,9 @@ Use the **Generator ON/OFF** switch in the workspace. It pauses playback and app
 
 Selecting a recorded LTC channel excludes that channel from the music mix, even when you turn the generator back on. Selecting **No Timecode** preserves the current generator setting.
 
-This version relies on the user's declaration of the source stripe. It does not automatically decode recorded LTC or detect its start address and frame rate. Enter those values to match the file so cue labels remain correct.
+On import, CueCode checks each source channel for consecutive recorded LTC frames. A left-hand stripe is assigned to output 1 and a right-hand stripe to output 2. The generator switches off and the other channel carries the music. For a confirmed 24, 25, or 30 fps non-drop clock, the app also sets the frame rate and calculates the timecode of media frame zero. Review or change the values in **Track & TC** and the jack assignments in **Audio outputs**. Import analysis runs once per new track.
+
+If the recorded clock jumps between sections or its rate is unsupported, the import result flags the clock for review. The LTC output passes through the recorded addresses. The cue list and CSV use a single editable start and frame rate for the whole track. Tapping a cue seeks to its media frame even across a timecode jump.
 
 ## Start time and pre-roll
 
@@ -53,6 +55,8 @@ Quick presets provide stereo music, LTC left / mono music right, mono music left
 
 On a two-channel connection, one channel of LTC leaves one channel for mono music. Stereo music and a separate LTC feed require at least three outputs.
 
+For a stereo music file, import preserves left and right. If only one side contains signal, it assigns that output and mutes the other. A single-channel music file feeds both outputs in mono. When both source channels contain detected LTC, the initial patch mutes both outputs until you choose the clock and jack.
+
 For a declared LTC stripe, the remaining clean music channel supplies both logical music sides. Mono averages clean left/right audio for ordinary stereo files. Mono sources duplicate their one audio channel.
 
 The engine uses the **active iOS audio route** and its reported channel count. It does not reproduce a desktop application's arbitrary three-device selection or macOS Aggregate Devices. Extra interface channels are muted until assigned. A map requiring more channels than the current output blocks playback; it is not silently downmixed.
@@ -67,9 +71,9 @@ Active LTC requires a wired route. Built-in speakers and wireless routes are blo
 - A partially open Duo can place the monitor and editing controls on opposite sides of the hinge.
 - Import one audio or video file per track through Files.
 - Zoom, seek, and step through the decoded music waveform. Selecting a recorded stripe excludes that channel from the waveform and the music mix.
-- Mark Lighting, Video, Audio, Stage, or Note cues while playing.
-- Edit cue number, label, department, absolute timecode, and notes.
-- Filter cues by department and jump to a cue.
+- Mark cues with the five built-in tags or create your own project tags. Custom tags are available across tracks and appear by name in the CSV Department column.
+- Tap a cue’s tag or row to seek to its exact frame. Tapping a dot in the waveform’s marker lane also seeks to the cue.
+- Use a cue’s actions to edit its details, change its tag, or delete it. Filter the cue list by tag.
 - Reorder tracks and rename the current project.
 - Save locally after each validated edit.
 - Export UTF-8 CSV with proper quoting and spreadsheet-formula protection.
@@ -167,8 +171,8 @@ Use the actual iPhone Duo, interface, cabling, and receiving console:
 - One current local project; CSV is a cue sheet, not a media/project archive.
 - One primary media asset per track; the first audio track is decoded.
 - Mono/stereo source audio; unsupported multichannel sources are rejected.
-- No recorded-LTC auto detection or decoding.
-- No fractional/drop-frame formats, MTC, Art-Net, external chase, NDI, or cloud sync.
+- The cue timeline and generator support 24, 25, and 30 fps non-drop. A file with no confirmed compatible clock needs manual timing review.
+- No MTC, Art-Net, external chase, NDI, or cloud sync in this version.
 - No console-specific project export or CuePoints-native project compatibility.
 - Routing preferences are stored per track in this first iteration.
 - Foreground operation; no background playback mode.

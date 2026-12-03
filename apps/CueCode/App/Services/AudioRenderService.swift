@@ -122,7 +122,8 @@ enum AudioRenderService {
             guard sourceChannels == 1 || sourceChannels == 2 else {
                 throw AudioRenderError.unsupportedSourceChannels(sourceChannels)
             }
-            if routing.sourceStripe != .none && sourceChannels != 2 {
+            let monoLTC = sourceChannels == 1 && routing.timecodeOnlySource == .mono && routing.sourceStripe == .left
+            if routing.sourceStripe != .none && sourceChannels != 2 && !monoLTC {
                 throw AudioRenderError.stripeNeedsStereo
             }
             let audioReader = try AVAssetReader(asset: asset)
@@ -174,6 +175,7 @@ enum AudioRenderService {
         var lastProgress = -1.0
         let startTimecodeFrame = track.timecodeStartFrames - preRollFrames
         let needsLTC = routing.channels.contains(.ltc)
+        let hasMusicSource = !routing.isolatesAllMusic
 
         func writeBlock(count: Int, containsMusic: Bool) throws {
             try Task.checkCancellation()
@@ -200,8 +202,8 @@ enum AudioRenderService {
                 }
                 // A declared stripe never leaks into a music output, including
                 // when generated LTC overrides the original recorded stripe.
-                let musicLeft = routing.sourceStripe == .left ? rawRight : rawLeft
-                let musicRight = routing.sourceStripe == .right ? rawLeft : rawRight
+                let musicLeft = hasMusicSource ? (routing.sourceStripe == .left ? rawRight : rawLeft) : 0
+                let musicRight = hasMusicSource ? (routing.sourceStripe == .right ? rawLeft : rawRight) : 0
                 let mono = (musicLeft + musicRight) * 0.5
                 let ltc: Float
                 if routing.generatorEnabled {

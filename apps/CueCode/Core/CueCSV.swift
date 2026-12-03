@@ -15,7 +15,7 @@ public enum CueCSV {
                     track.rate.displayName,
                     Timecode.format(absoluteFrame, rate: track.rate),
                     protected(cue.number),
-                    protected(cue.kind.displayName),
+                    protected(project.tag(for: cue).displayName),
                     protected(cue.label),
                     protected(cue.note)
                 ])

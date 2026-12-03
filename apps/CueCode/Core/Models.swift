@@ -30,11 +30,39 @@ public enum CueKind: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// Built-in tags keep their legacy identifiers. A custom tag has a project-wide
+/// identifier so several tracks can reference it without duplicating its name.
+public struct CueTag: Identifiable, Codable, Hashable, Sendable {
+    public let id: String
+    public let displayName: String
+    public var builtIn: CueKind? { CueKind(rawValue: id) }
+    public var symbolName: String { builtIn?.symbolName ?? "tag.fill" }
+
+    public init(kind: CueKind) {
+        id = kind.rawValue
+        displayName = kind.displayName
+    }
+
+    fileprivate init(name: String) {
+        id = UUID().uuidString
+        displayName = name
+    }
+}
+
 public struct Cue: Identifiable, Codable, Equatable, Sendable {
     public var id: UUID
     public var number: String
     public var label: String
-    public var kind: CueKind
+    public var kind: CueKind {
+        didSet { customTagID = nil }
+    }
+    public private(set) var customTagID: String?
+    public var tagID: String { customTagID ?? kind.rawValue }
+
+    public mutating func assign(tag: CueTag) {
+        kind = tag.builtIn ?? .note
+        if tag.builtIn == nil { customTagID = tag.id }
+    }
     /// Elapsed frame position relative to the beginning of this track.
     public var frame: Int64
     public var note: String
@@ -133,6 +161,8 @@ public enum ProjectValidationError: Error, LocalizedError, Equatable {
     case invalidCuePosition(String)
     case invalidMediaFilename
     case invalidPreRoll(String)
+    case invalidTagName
+    case invalidTagReference
 
     public var errorDescription: String? {
         switch self {
@@ -150,33 +180,91 @@ public enum ProjectValidationError: Error, LocalizedError, Equatable {
             return "A media reference is not a valid local filename."
         case .invalidPreRoll(let track):
             return "Track “\(track)” must use zero, one, two, or three seconds of pre-roll, with a combined duration no longer than 24 hours."
+        case .invalidTagName:
+            return "Enter a unique tag name on a single line."
+        case .invalidTagReference:
+            return "A cue refers to a tag that is missing from this project."
         }
     }
 }
 
 public struct ShowProject: Identifiable, Codable, Equatable, Sendable {
-    public var schemaVersion: Int = 1
+    public var schemaVersion: Int
     public var id: UUID
     public var name: String
     public var tracks: [ShowTrack]
+    public private(set) var customTags: [CueTag]
+    public var availableTags: [CueTag] { CueKind.allCases.map(CueTag.init(kind:)) + customTags }
 
     public init(
-        schemaVersion: Int = 1, id: UUID = UUID(), name: String = "Untitled project",
-        tracks: [ShowTrack] = []
+        schemaVersion: Int = 2, id: UUID = UUID(), name: String = "Untitled project",
+        tracks: [ShowTrack] = [], customTags: [CueTag] = []
     ) {
         self.schemaVersion = schemaVersion
         self.id = id
         self.name = name
         self.tracks = tracks
+        self.customTags = customTags
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, id, name, tracks, customTags
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let version = try values.decode(Int.self, forKey: .schemaVersion)
+        guard version == 1 || version == 2 else { throw ProjectValidationError.unsupportedSchema(version) }
+        schemaVersion = 2
+        id = try values.decode(UUID.self, forKey: .id)
+        name = try values.decode(String.self, forKey: .name)
+        tracks = try values.decode([ShowTrack].self, forKey: .tracks)
+        customTags = version == 1 ? [] : try values.decode([CueTag].self, forKey: .customTags)
+    }
+
+    public func tag(for cue: Cue) -> CueTag {
+        if let id = cue.customTagID, let tag = customTags.first(where: { $0.id == id }) { return tag }
+        return CueTag(kind: cue.kind)
+    }
+
+    @discardableResult
+    public mutating func addCustomTag(named input: String) throws -> CueTag {
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.isValidTagName(name) else { throw ProjectValidationError.invalidTagName }
+        if let existing = availableTags.first(where: { $0.displayName.caseInsensitiveCompare(name) == .orderedSame }) {
+            return existing
+        }
+        let tag = CueTag(name: name)
+        customTags.append(tag)
+        schemaVersion = 2
+        return tag
+    }
+
+    private static func isValidTagName(_ name: String) -> Bool {
+        !name.isEmpty && name.trimmingCharacters(in: .whitespacesAndNewlines) == name
+            && name.rangeOfCharacter(from: .controlCharacters) == nil && name.rangeOfCharacter(from: .newlines) == nil
     }
 
     /// Validates persisted/imported content before it can be used for media access or editing.
     @discardableResult
     public func validated() throws -> ShowProject {
-        guard schemaVersion == 1 else {
+        guard schemaVersion == 2 || (schemaVersion == 1 && customTags.isEmpty) else {
             throw ProjectValidationError.unsupportedSchema(schemaVersion)
         }
         var identifiers: Set<UUID> = [id]
+        let tagIDs = Set(customTags.map(\.id))
+        var tagNames = CueKind.allCases.map(\.displayName)
+        for tag in customTags {
+            guard let uuid = UUID(uuidString: tag.id), identifiers.insert(uuid).inserted else {
+                throw ProjectValidationError.duplicateIdentifier
+            }
+            let name = tag.displayName
+            guard Self.isValidTagName(name),
+                  !tagNames.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) else {
+                throw ProjectValidationError.invalidTagName
+            }
+            tagNames.append(name)
+        }
         for track in tracks {
             guard identifiers.insert(track.id).inserted else {
                 throw ProjectValidationError.duplicateIdentifier
@@ -200,6 +288,9 @@ public struct ShowProject: Identifiable, Codable, Equatable, Sendable {
                 }
             }
             for cue in track.cues {
+                if let tagID = cue.customTagID, !tagIDs.contains(tagID) {
+                    throw ProjectValidationError.invalidTagReference
+                }
                 guard identifiers.insert(cue.id).inserted else {
                     throw ProjectValidationError.duplicateIdentifier
                 }

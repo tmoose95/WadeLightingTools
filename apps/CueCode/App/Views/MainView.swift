@@ -8,7 +8,7 @@ struct MainView: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var diagnostics = DebugReportSettings()
     @State private var showsImporter = false
-    @State private var importSettings: ShowTrack?
+    @State private var importSettings: ImportedTrack?
     @State private var showsRename = false
     @State private var showsAbout = false
     @State private var showsSettings = false
@@ -63,6 +63,14 @@ struct MainView: View {
                 }
             }
         }
+        .overlay(alignment: .top) {
+            if store.isImporting && !showsTracks {
+                ProgressView("Checking imported media…")
+                    .padding(10).background(.regularMaterial, in: Capsule())
+                    .accessibilityLabel("Importing media and checking audio channels")
+                    .allowsHitTesting(false)
+            }
+        }
         .onAppear { diagnostics.attach(store: store, playback: playback) }
         .onReceive(NotificationCenter.default.publisher(for: .cueCodeDebugLogError)) { notification in
             diagnostics.errorMessage = notification.userInfo?["message"] as? String
@@ -111,11 +119,9 @@ struct MainView: View {
             case .success(let urls):
                 if let url = urls.first {
                     Task {
-                        let previous = store.selectedTrackID
-                        await store.importMedia(url: url)
-                        if store.selectedTrackID != previous {
+                        if let imported = await store.importMedia(url: url) {
                             showsTracks = false
-                            importSettings = store.selectedTrack
+                            importSettings = imported
                         }
                     }
                 }
@@ -129,8 +135,8 @@ struct MainView: View {
         .sheet(item: $exportItem) { item in ShareSheet(url: item.url) }
         .sheet(isPresented: $showsAbout) { AboutView() }
         .sheet(isPresented: $showsSettings) { DiagnosticsSettingsView().environmentObject(diagnostics) }
-        .sheet(item: $importSettings) { track in
-            TrackSettingsSheet(track: track) { store.updateTrack($0) }
+        .sheet(item: $importSettings) { imported in
+            TrackSettingsSheet(track: imported.track, importNotice: imported.notice) { store.updateTrack($0) }
         }
         .alert("Project name", isPresented: $showsRename) {
             TextField("Project name", text: $showName)
@@ -262,11 +268,11 @@ struct AboutView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("This first version") {
-                    Text("Import media, mark and edit cues, configure audio outputs, and program against generated or recorded LTC. Export a CSV cue sheet. Edits save on this device.")
+                    Text("Mark cues with built-in or custom tags. Tap a cue to jump to its timecode. The menu beside each cue lets you change its tag, edit it, or delete it. Export the cue sheet as CSV.")
                     Text("The included practice track is an original 120 BPM click track for learning the controls.")
                 }
                 Section("Timing") {
-                    Text("Supports 24, 25, and 30 fps non-drop timecode, an editable start offset, and 0–3 seconds of generated pre-roll. Cue positions are integer frames. Recorded LTC is declared manually.")
+                    Text("Import detects recorded LTC and patches music and timecode to their source sides. Confirmed 24, 25, and 30 fps non-drop clocks set the timeline start. Track Settings lets you adjust the source, start, rate, and up to three seconds of generated pre-roll.")
                     Text("Playback pauses when CueCode leaves the foreground.")
                 }
                 Section("Outputs") {

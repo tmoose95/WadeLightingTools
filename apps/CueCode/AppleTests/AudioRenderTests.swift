@@ -238,6 +238,32 @@ final class AudioRenderTests: XCTestCase {
     }
 
     @MainActor
+    func testCreateMarkRetagAndDeleteCustomCueThroughStore() throws {
+        let projectFolder = directory.appendingPathComponent("TagProject")
+        let store = AppStore(projectDirectory: projectFolder)
+        let tag = try XCTUnwrap(store.addCustomTag(named: "Followspots"))
+        let other = try XCTUnwrap(store.addCustomTag(named: "Lasers"))
+        var cue = try XCTUnwrap(store.addCue(tag: tag, frame: 37))
+        XCTAssertEqual(cue.frame, 37)
+        XCTAssertEqual(store.project.tag(for: cue), tag)
+        cue.assign(tag: other)
+        store.updateCue(cue)
+        let reopened = AppStore(projectDirectory: projectFolder)
+        let restored = try XCTUnwrap(reopened.selectedTrack?.sortedCues.first { $0.tagID == other.id })
+        XCTAssertEqual(restored.id, cue.id)
+        XCTAssertEqual(restored.frame, 37)
+        XCTAssertEqual(reopened.project.customTags, [tag, other])
+        let export = try reopened.exportCSV()
+        defer { try? FileManager.default.removeItem(at: export) }
+        let csv = try String(contentsOf: export, encoding: .utf8)
+        XCTAssertTrue(csv.contains("\"01:00:01:07\",\"9\",\"Lasers\",\"Followspots cue\""))
+        reopened.deleteCue(cue.id)
+        let afterDelete = AppStore(projectDirectory: projectFolder)
+        XCTAssertFalse(try XCTUnwrap(afterDelete.selectedTrack).cues.contains { $0.id == cue.id })
+        XCTAssertEqual(afterDelete.project.customTags, [tag, other])
+    }
+
+    @MainActor
     func testImportPlayAndSeekReferenceVideoWithSilentAudio() async throws {
         let movie = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "Reference", withExtension: "mp4"))
         let store = AppStore(projectDirectory: directory.appendingPathComponent("VideoProject"))

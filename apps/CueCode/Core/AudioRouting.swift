@@ -24,6 +24,11 @@ public enum StripedChannel: String, Codable, CaseIterable, Identifiable, Sendabl
         case .right: return "TC on Right"
         }
     }
+
+}
+
+enum TimecodeOnlySource: String, Codable, Sendable {
+    case mono, bothChannels
 }
 
 public enum AudioRoutingError: Error, LocalizedError, Equatable {
@@ -44,6 +49,8 @@ public struct AudioRouting: Codable, Equatable, Sendable {
     public var ltcGain: Float
     public var sourceStripe: StripedChannel
     public var generatorEnabled: Bool
+    fileprivate(set) var timecodeOnlySource: TimecodeOnlySource?
+    var isolatesAllMusic: Bool { timecodeOnlySource != nil && sourceStripe != .none }
 
     public init(channels: [OutputSignal] = [.audioLeft, .audioRight],
                 musicGain: Float = 1, ltcGain: Float = 0.25,
@@ -85,7 +92,7 @@ public struct AudioRouting: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case channels, musicGain, ltcGain, sourceStripe, generatorEnabled
+        case channels, musicGain, ltcGain, sourceStripe, generatorEnabled, timecodeOnlySource
     }
 
     public init(from decoder: Decoder) throws {
@@ -95,6 +102,7 @@ public struct AudioRouting: Codable, Equatable, Sendable {
         ltcGain = try values.decodeIfPresent(Float.self, forKey: .ltcGain) ?? 0.25
         sourceStripe = try values.decodeIfPresent(StripedChannel.self, forKey: .sourceStripe) ?? .none
         generatorEnabled = try values.decodeIfPresent(Bool.self, forKey: .generatorEnabled) ?? (sourceStripe == .none)
+        timecodeOnlySource = try values.decodeIfPresent(TimecodeOnlySource.self, forKey: .timecodeOnlySource)
     }
 
     @discardableResult
@@ -107,5 +115,46 @@ public struct AudioRouting: Codable, Equatable, Sendable {
             throw AudioRoutingError.invalidGain
         }
         return self
+    }
+}
+
+extension MediaSignalAnalysis {
+    /// Translate a decoded LTC word's position in the file back to media time zero.
+    /// Rounding to the closest frame tolerates a decoded edge one sample off its boundary.
+    var importClock: (rate: FrameRate, startFrame: Int64)? {
+        guard ltcChannels.count == 1, let index = ltcChannels.first, let lock = detections[index],
+              let rate = lock.rate, lock.startSeconds.isFinite,
+              abs(lock.startSeconds) <= 86_400 else { return nil }
+        let position = Int64((lock.startSeconds * rate.framesPerSecond).rounded())
+        let start = (lock.firstFrame - position) % rate.framesPerDay
+        return (rate, start < 0 ? start + rate.framesPerDay : start)
+    }
+
+    /// One-time patch for a newly imported file. Existing track settings are never inferred again.
+    var importRouting: AudioRouting {
+        let stripes = ltcChannels
+        if stripes.count > 1 {
+            // There is no unambiguous master clock or clean music channel.
+            var routing = AudioRouting(channels: [.mute, .mute], sourceStripe: .left, generatorEnabled: false)
+            routing.timecodeOnlySource = .bothChannels
+            return routing
+        }
+        if let stripe = stripes.first {
+            if channelCount == 1 {
+                var routing = AudioRouting(channels: [.ltc, .mute], sourceStripe: .left, generatorEnabled: false)
+                routing.timecodeOnlySource = .mono
+                return routing
+            }
+            if stripe == 0 {
+                return AudioRouting(channels: [.ltc, activeChannels[1] ? .audioRight : .mute],
+                                    sourceStripe: .left, generatorEnabled: false)
+            }
+            return AudioRouting(channels: [activeChannels[0] ? .audioLeft : .mute, .ltc],
+                                sourceStripe: .right, generatorEnabled: false)
+        }
+        if channelCount == 1 { return AudioRouting(channels: [.audioMono, .audioMono]) }
+        if activeChannels == [true, false] { return AudioRouting(channels: [.audioLeft, .mute]) }
+        if activeChannels == [false, true] { return AudioRouting(channels: [.mute, .audioRight]) }
+        return .stereo
     }
 }

@@ -58,15 +58,19 @@ struct SectionHeading: View {
     }
 }
 
-struct KindPill: View {
-    let kind: CueKind
+extension CueTag {
+    var color: Color { builtIn?.color ?? CueTheme.trace }
+}
+
+struct TagPill: View {
+    let tag: CueTag
     var body: some View {
-        Label(kind.displayName, systemImage: kind.symbolName)
+        Label(tag.displayName, systemImage: tag.symbolName)
             .font(.caption.weight(.semibold))
-            .foregroundStyle(kind.color)
+            .foregroundStyle(tag.color)
             .padding(.horizontal, 9)
             .padding(.vertical, 5)
-            .background(kind.color.opacity(0.12), in: Capsule())
+            .background(tag.color.opacity(0.12), in: Capsule())
     }
 }
 

@@ -3,22 +3,24 @@ import SwiftUI
 struct CueEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     let track: ShowTrack
+    let tags: [CueTag]
     let original: Cue
     let onSave: (Cue) -> Void
     @State private var number: String
     @State private var label: String
-    @State private var kind: CueKind
+    @State private var tagID: String
     @State private var timecode: String
     @State private var note: String
     @State private var validationError: String?
 
-    init(track: ShowTrack, cue: Cue, onSave: @escaping (Cue) -> Void) {
+    init(track: ShowTrack, cue: Cue, tags: [CueTag], onSave: @escaping (Cue) -> Void) {
         self.track = track
+        self.tags = tags
         self.original = cue
         self.onSave = onSave
         _number = State(initialValue: cue.number)
         _label = State(initialValue: cue.label)
-        _kind = State(initialValue: cue.kind)
+        _tagID = State(initialValue: cue.tagID)
         _timecode = State(initialValue: Timecode.format(track.timecodeStartFrames + cue.frame, rate: track.rate))
         _note = State(initialValue: cue.note)
     }
@@ -29,9 +31,9 @@ struct CueEditorSheet: View {
                 Section("Cue") {
                     TextField("Number", text: $number).keyboardType(.decimalPad)
                     TextField("Label", text: $label)
-                    Picker("Department", selection: $kind) {
-                        ForEach(CueKind.allCases) { item in
-                            Label(item.displayName, systemImage: item.symbolName).tag(item)
+                    Picker("Tag", selection: $tagID) {
+                        ForEach(tags) { tag in
+                            Label(tag.displayName, systemImage: tag.symbolName).tag(tag.id)
                         }
                     }
                 }
@@ -87,7 +89,7 @@ struct CueEditorSheet: View {
             var cue = original
             cue.number = number.trimmingCharacters(in: .whitespacesAndNewlines)
             cue.label = label.trimmingCharacters(in: .whitespacesAndNewlines)
-            cue.kind = kind
+            if let tag = tags.first(where: { $0.id == tagID }) { cue.assign(tag: tag) }
             cue.frame = position
             cue.note = note
             onSave(cue)
@@ -101,7 +103,9 @@ struct CueEditorSheet: View {
 
 struct TrackSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var store: AppStore
     let original: ShowTrack
+    let importNotice: String?
     let onSave: (ShowTrack) -> Void
     @State private var name: String
     @State private var rate: FrameRate
@@ -110,8 +114,9 @@ struct TrackSettingsSheet: View {
     @State private var preRollSeconds: Int
     @State private var validationError: String?
 
-    init(track: ShowTrack, onSave: @escaping (ShowTrack) -> Void) {
+    init(track: ShowTrack, importNotice: String? = nil, onSave: @escaping (ShowTrack) -> Void) {
         self.original = track
+        self.importNotice = importNotice
         self.onSave = onSave
         _name = State(initialValue: track.name)
         _rate = State(initialValue: track.rate)
@@ -124,6 +129,9 @@ struct TrackSettingsSheet: View {
         NavigationStack {
             Form {
                 Section("Track") { TextField("Track name", text: $name) }
+                if let importNotice {
+                    Section("Import result") { Text(importNotice) }
+                }
                 Section {
                     Picker("Timecode in file", selection: Binding(
                         get: { routing.sourceStripe },
@@ -133,8 +141,11 @@ struct TrackSettingsSheet: View {
                             Text(source.displayName).tag(source)
                         }
                     }
+                    if let source = routing.timecodeOnlySource {
+                        LabeledContent("Detected on import", value: source == .mono ? "Mono LTC" : "LTC on both channels")
+                    }
                 } header: { Text("Source audio") } footer: {
-                    Text("Selecting timecode on the left or right automatically turns the generator off. That recorded channel is excluded from the music outputs.")
+                    Text("Import checks each channel for recorded LTC and patches the outputs. You can change the source here. Selecting recorded LTC turns off the generator and keeps that signal out of the music.")
                 }
                 Section {
                     LabeledContent("Music starts at") {
@@ -167,7 +178,7 @@ struct TrackSettingsSheet: View {
                 } header: { Text("Timecode & pre-roll") } footer: {
                     Text(routing.generatorEnabled
                          ? "The starting timecode belongs to the first audio sample. Pre-roll runs LTC before that point with silent music. Zero seconds disables pre-roll."
-                         : "Pre-roll takes effect when you turn on Generator in the workspace. For recorded LTC, enter the file’s start timecode and frame rate.")
+                         : "Import fills in the start and frame rate when it can verify recorded LTC at a supported rate. You can adjust either value here. Turn on Generator in the workspace to use pre-roll.")
                 }
                 Section {
                     Text("24, 25, and 30 fps non-drop formats are supported in this version.")
@@ -215,7 +226,7 @@ struct TrackSettingsSheet: View {
                     return cue
                 }
             }
-            try ShowProject(tracks: [track]).validated()
+            try ShowProject(tracks: [track], customTags: store.project.customTags).validated()
             onSave(track)
             dismiss()
         } catch {

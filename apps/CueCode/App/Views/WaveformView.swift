@@ -62,13 +62,14 @@ struct WaveformView: View {
                         context.draw(label, at: CGPoint(x: x, y: size.height - 10), anchor: anchor)
                     }
                     for cue in cues {
+                        let tint = cue.customTagID == nil ? cue.kind.color : CueTheme.trace
                         let x = size.width * CGFloat(cue.frame + preRollFrames) / CGFloat(totalFrames)
                         var marker = Path()
                         marker.move(to: CGPoint(x: x, y: 20))
                         marker.addLine(to: CGPoint(x: x, y: size.height - 23))
-                        context.stroke(marker, with: .color(cue.kind.color.opacity(0.6)), lineWidth: 1)
+                        context.stroke(marker, with: .color(tint.opacity(0.6)), lineWidth: 1)
                         context.fill(Path(ellipseIn: CGRect(x: x - 3, y: 11, width: 6, height: 6)),
-                                     with: .color(cue.kind.color))
+                                     with: .color(tint))
                     }
                     let playheadX = size.width * CGFloat(positionFrame + preRollFrames) / CGFloat(totalFrames)
                     var head = Path()
@@ -85,8 +86,7 @@ struct WaveformView: View {
                 .frame(width: geometry.size.width * zoom, height: geometry.size.height)
                 .contentShape(Rectangle())
                 .onTapGesture { location in
-                    let fraction = min(1, max(0, location.x / (geometry.size.width * zoom)))
-                    seek(Int64(Double(totalFrames) * fraction) - preRollFrames)
+                    seek(frame(at: location, canvasWidth: geometry.size.width * zoom))
                 }
             }
             .scrollIndicators(.hidden)
@@ -111,5 +111,25 @@ struct WaveformView: View {
             @unknown default: break
             }
         }
+    }
+
+    func frame(at point: CGPoint, canvasWidth: CGFloat) -> Int64 {
+        guard canvasWidth > 0, canvasWidth.isFinite, point.x.isFinite else { return positionFrame }
+        let fraction = min(1, max(0, point.x / canvasWidth))
+        let elapsedFrame = Int64(Double(totalFrames) * fraction) - preRollFrames
+        // In the marker lane, resolve a finger tap to the nearest actual cue.
+        // Taps on the waveform itself still seek freely, even beside a cue.
+        guard (0...32).contains(point.y) else { return elapsedFrame }
+        var nearestFrame = elapsedFrame
+        var nearestDistance: CGFloat = .infinity
+        for cue in cues where cue.frame >= -preRollFrames && cue.frame <= durationFrames {
+            let x = canvasWidth * CGFloat(cue.frame + preRollFrames) / CGFloat(totalFrames)
+            let distance = abs(point.x - x)
+            if distance <= 22 && distance < nearestDistance {
+                nearestFrame = cue.frame
+                nearestDistance = distance
+            }
+        }
+        return nearestFrame
     }
 }

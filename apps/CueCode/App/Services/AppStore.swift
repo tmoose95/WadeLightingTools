@@ -2,6 +2,12 @@ import AVFoundation
 import Combine
 import Foundation
 
+struct ImportedTrack: Identifiable {
+    let track: ShowTrack
+    let notice: String?
+    var id: UUID { track.id }
+}
+
 /// Owns the on-device project and its copied media. A mutation becomes visible only
 /// after its validated JSON has been written atomically to Application Support.
 @MainActor
@@ -75,22 +81,40 @@ final class AppStore: ObservableObject {
 
     @discardableResult
     func addCue(kind: CueKind, frame: Int64) -> Cue? {
+        addCue(tag: CueTag(kind: kind), frame: frame)
+    }
+
+    @discardableResult
+    func addCustomTag(named name: String) -> CueTag? {
+        var candidate = project
+        do {
+            let tag = try candidate.addCustomTag(named: name)
+            if candidate.customTags.count == project.customTags.count { return tag }
+            return commit(candidate, action: "tag_created", details: ["tagID": tag.id]) ? tag : nil
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    @discardableResult
+    func addCue(tag: CueTag, frame: Int64) -> Cue? {
         guard let trackIndex = selectedTrackIndex else { return nil }
         var candidate = project
         let track = candidate.tracks[trackIndex]
         let existingIntegers = track.cues.compactMap { Int($0.number) }
         let largest = existingIntegers.filter { $0 >= 0 && $0 < Int.max }.max() ?? 0
         let number = String(largest + 1)
-        let cue = Cue(
+        var cue = Cue(
             number: number,
-            label: "\(kind.displayName) cue",
-            kind: kind,
+            label: "\(tag.displayName) cue",
             frame: min(max(track.firstPlayableFrame, frame), track.durationFrames)
         )
+        cue.assign(tag: tag)
         candidate.tracks[trackIndex].cues.append(cue)
         return commit(candidate, action: "cue_added", details: [
             "trackID": track.id.uuidString, "cueID": cue.id.uuidString,
-            "frame": String(cue.frame), "kind": kind.rawValue
+            "frame": String(cue.frame), "kind": cue.tagID
         ]) ? cue : nil
     }
 
@@ -101,7 +125,7 @@ final class AppStore: ObservableObject {
         candidate.tracks[trackIndex].cues[cueIndex] = cue
         _ = commit(candidate, action: "cue_edited", details: [
             "trackID": project.tracks[trackIndex].id.uuidString, "cueID": cue.id.uuidString,
-            "frame": String(cue.frame), "kind": cue.kind.rawValue
+            "frame": String(cue.frame), "kind": cue.tagID
         ])
     }
 
@@ -160,13 +184,13 @@ final class AppStore: ObservableObject {
         ])
     }
 
-    /// Copies media without changing its channels. Playback routing is handled
-    /// by the audio engine. Importing does not automatically identify an LTC stripe.
-    func importMedia(url: URL) async {
-        guard !isImporting else { return }
+    /// Preserve the original channels; initialize an editable patch from the copied audio.
+    @discardableResult
+    func importMedia(url: URL) async -> ImportedTrack? {
+        guard !isImporting else { return nil }
         guard canPersist else {
             reportReadOnly(action: "import")
-            return
+            return nil
         }
         isImporting = true
         DebugLog.shared.record("project", "import_started")
@@ -222,16 +246,46 @@ final class AppStore: ObservableObject {
                 throw StoreError.unplayableMedia
             }
             let videos = try await asset.loadTracks(withMediaType: .video)
-            let rate = FrameRate.fps30
+            var clock: (rate: FrameRate, startFrame: Int64)?
+            var notice: String?
+            let routing: AudioRouting
+            do {
+                let measured = try await MediaSignalAnalyzer.analyze(url: destination)
+                clock = measured.importClock
+                routing = measured.importRouting
+                if measured.ltcChannels.count > 1 {
+                    notice = "Both channels contain timecode. Choose the source below, then assign its jack in Audio outputs. Both outputs start muted."
+                } else if !measured.ltcChannels.isEmpty && clock == nil {
+                    notice = "CueCode found recorded LTC but could not confirm one continuous clock for this file. The output follows the recording, including any address jumps. Cue labels use the start and frame rate below."
+                }
+                DebugLog.shared.record("project", "import_audio_analyzed", details: [
+                    "sourceChannels": String(measured.channelCount),
+                    "activeChannels": measured.activeChannels.map { $0 ? "1" : "0" }.joined(separator: ","),
+                    "ltcChannels": measured.ltcChannels.map { String($0 + 1) }.joined(separator: ","),
+                    "outputs": routing.channels.map(\.rawValue).joined(separator: ","),
+                    "clockConfirmed": String(clock != nil),
+                    "clockRate": clock.map { String($0.rate.nominalFPS) } ?? "unconfirmed",
+                    "timecodeAtMediaStart": clock.map { String($0.startFrame) } ?? "unconfirmed"
+                ])
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Keep a playable asset available for explicit patching when analysis fails.
+                routing = AudioRouting(channels: [.mute, .mute], generatorEnabled: false)
+                notice = "Audio analysis was unavailable. The outputs are muted. Check the source and assign your outputs before playback."
+                DebugLog.shared.record("project", "import_audio_analysis_failed", details: diagnosticErrorFields(error))
+            }
+            let rate = clock?.rate ?? .fps30
             let title = url.deletingPathExtension().lastPathComponent
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let track = ShowTrack(
                 name: title.isEmpty ? "Imported media" : title,
                 rate: rate,
                 durationFrames: max(1, rate.frames(forSeconds: seconds)),
-                timecodeStartFrames: 0,
+                timecodeStartFrames: clock?.startFrame ?? 0,
                 mediaFilename: filename,
-                isVideo: !videos.isEmpty
+                isVideo: !videos.isEmpty,
+                audioRouting: routing
             )
             try Task.checkCancellation()
             var candidate = project
@@ -242,6 +296,7 @@ final class AppStore: ObservableObject {
             ]) {
                 didCommit = true
                 selectedTrackID = track.id
+                return ImportedTrack(track: track, notice: notice)
             }
         } catch is CancellationError {
             DebugLog.shared.record("project", "import_cancelled")
@@ -249,6 +304,7 @@ final class AppStore: ObservableObject {
             DebugLog.shared.record("project", "import_failed", details: diagnosticErrorFields(error))
             errorMessage = "The media was not imported. " + error.localizedDescription
         }
+        return nil
     }
 
     func mediaURL(for track: ShowTrack) -> URL? {

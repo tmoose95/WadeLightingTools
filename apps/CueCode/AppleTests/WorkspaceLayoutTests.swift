@@ -67,6 +67,39 @@ final class WorkspaceLayoutTests: XCTestCase {
         XCTAssertLessThanOrEqual(layout.controlsFrame.maxY, size.height - insets.bottom)
     }
 
+    func testDuoCentersOnTheSignalPodWhenTheSystemReportsAnAggregateClockAndSignalStack() {
+        // Window/pod centerlines come from upright captures. These representative system
+        // rectangles reproduce the observed 84pt side strip and 144pt tabletop header.
+        let poses: [(size: CGSize, stackWidth: CGFloat, stackHeight: CGFloat, podX: CGFloat)] = [
+            (CGSize(width: 466, height: 678), 84, 160, 418),
+            (CGSize(width: 951, height: 669), 84, 112, 903),
+            (CGSize(width: 669, height: 951), 144, 80, 621)
+        ]
+        for pose in poses {
+            let stack = CGRect(x: pose.size.width - pose.stackWidth, y: 0,
+                               width: pose.stackWidth, height: pose.stackHeight)
+            let insets = UIEdgeInsets(top: 0, left: 0, bottom: 34, right: pose.stackWidth == 84 ? 84 : 0)
+            for occupied in [[], [stack]] as [[CGRect]] {
+                let layout = WorkspaceRailGeometry(size: pose.size, safeInsets: insets, division: nil,
+                                                   occlusions: occupied, statusFrame: stack, hasSideStatusColumn: true)
+                XCTAssertEqual(layout.controlsFrame.midX, pose.podX, accuracy: 1,
+                               "The aggregate status frame includes the clock and extends beyond the signal pod.")
+                XCTAssertGreaterThanOrEqual(layout.controlsFrame.minY, stack.maxY)
+            }
+        }
+    }
+
+    func testASeparateSignalPodOverridesTheDuoFallbackWithoutLosingTheClockStackExclusion() {
+        let window = CGSize(width: 669, height: 951)
+        let stack = CGRect(x: 525, y: 0, width: 144, height: 80)
+        // Deliberately offset the individual pod from the nominal 48pt centerline.
+        let pod = CGRect(x: 589, y: 20, width: 48, height: 44)
+        let layout = WorkspaceRailGeometry(size: window, safeInsets: .zero, division: nil,
+                                           occlusions: [stack, pod], statusFrame: stack, hasSideStatusColumn: true)
+        XCTAssertEqual(layout.controlsFrame.midX, pod.midX, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(layout.controlsFrame.minY, stack.maxY)
+    }
+
     func testMirroredLogicalInsetsProduceTheSamePhysicalRightRailInRTL() {
         let rtl = UIEdgeInsets(workspaceInsets: EdgeInsets(top: 25, leading: 84, bottom: 32, trailing: 11),
                                layoutDirection: .rightToLeft)

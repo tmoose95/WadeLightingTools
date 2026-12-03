@@ -73,14 +73,17 @@ struct WorkspaceRailGeometry {
         let bounds = CGRect(origin: .zero, size: size)
         let occupied = occlusions.map { $0.intersection(bounds) }.filter { !$0.isEmpty && !$0.isNull }
         let status = statusFrame?.intersection(bounds)
-        let corner = (occupied + [status].compactMap { $0 }).filter {
-            !$0.isEmpty && $0.width <= 150 && $0.height <= 180 && $0.minX > bounds.midX
-                && $0.maxX >= size.width - 84 && $0.minY < min(156, size.height / 2)
-        }.max { $0.midX < $1.midX }
-
-        // The Duo's fallback corner control is centered 48 points from the physical edge.
+        func isUpperRight(_ rect: CGRect) -> Bool {
+            !rect.isEmpty && rect.width <= 150 && rect.height <= 180 && rect.minX > bounds.midX
+                && rect.maxX >= size.width - 84 && rect.minY < min(156, size.height / 2)
+        }
+        let cornerRegions = occupied.filter(isUpperRight)
+        // The scene's status frame can enclose the clock alongside the circular Control Center button.
+        // Only an individual corner occlusion supplies the button's horizontal center.
+        let pod = cornerRegions.filter { $0.width <= 68 && $0.height <= 96 }.max { $0.midX < $1.midX }
+        let hasCornerBounds = !cornerRegions.isEmpty || status.map(isUpperRight) == true
         let fallbackDistance: CGFloat = hasSideStatusColumn || safeInsets.right >= 70 ? 48 : 36
-        let distance = min(max(22, size.width - (corner?.midX ?? size.width - fallbackDistance)), min(96, size.width / 2))
+        let distance = min(max(22, pod.map { size.width - $0.midX } ?? fallbackDistance), min(96, size.width / 2))
         var width = min(size.width, distance * 2)
         var rightEdge = size.width
         var contentRight = size.width - width
@@ -105,11 +108,11 @@ struct WorkspaceRailGeometry {
         if let status, !status.isNull, status.height < size.height / 2, status.intersects(column) {
             top = max(top, status.maxY)
         }
-        if corner == nil, safeInsets.right >= 44 {
+        if !hasCornerBounds, safeInsets.right >= 44 {
             // Some OS versions expose the entire side inset but omit the individual corner control.
             // Allow for the taller status stack on the cover, including its gesture target.
             top = max(top, min(size.width < 570 ? 160 : 112, safeInsets.right * 2))
-        } else if corner == nil && hasSideStatusColumn {
+        } else if !hasCornerBounds && hasSideStatusColumn {
             top = max(top, min(84, size.height / 3))
         }
         for region in occupied where region.intersects(column) {

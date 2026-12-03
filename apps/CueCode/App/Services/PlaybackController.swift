@@ -11,6 +11,8 @@ final class PlaybackController: ObservableObject {
     @Published private(set) var positionFrame: Int64 = 0
     @Published private(set) var isPlaying = false
     @Published private(set) var isPreparing = false
+    @Published private var pendingPlaybackPorts: [String]?
+    var playAfterPreparation: Bool { pendingPlaybackPorts != nil }
     @Published private(set) var isPrepared = false
     @Published private(set) var isAwaitingDownload = false
     @Published private(set) var preparationProgress = 0.0
@@ -42,13 +44,18 @@ final class PlaybackController: ObservableObject {
     private var notifications: [NSObjectProtocol] = []
     private var engineConfigurationObserver: NSObjectProtocol?
     private var isInterrupted = false
+    private let activateSession: () throws -> Void
+    private let readOutputPortIDs: () -> [String]
     private var videoSeekGeneration = 0
     private var videoHasStarted = false
     private var videoSeekIsPending = false
     private var videoCorrectionCounter = 0
     private var scrubStartFrame: Int64?
 
-    init() {
+    init(activateSession: @escaping () throws -> Void = { try AVAudioSession.sharedInstance().setActive(true) },
+         readOutputPortIDs: @escaping () -> [String] = { AVAudioSession.sharedInstance().currentRoute.outputs.map(\.uid) }) {
+        self.activateSession = activateSession
+        self.readOutputPortIDs = readOutputPortIDs
         player.isMuted = true
         player.actionAtItemEnd = .pause
         readRoute()
@@ -171,17 +178,8 @@ final class PlaybackController: ObservableObject {
 
     func toggle() {
         guard !isAwaitingDownload else { return }
-        if isPlaying {
+        if isPlaying || playAfterPreparation {
             pause()
-            return
-        }
-        guard !isPreparing else {
-            record("play_blocked", details: ["reason": "preparing"])
-            return
-        }
-        guard !isInterrupted else {
-            record("play_blocked", details: ["reason": "interruption"])
-            errorMessage = "Audio is temporarily unavailable. Finish the interruption, then tap Play."
             return
         }
         guard let track, sourceURL != nil else {
@@ -189,23 +187,49 @@ final class PlaybackController: ObservableObject {
             errorMessage = "Import media before starting playback."
             return
         }
-        guard preparedFile != nil else {
-            prepareCurrentTrack()
-            return
+        errorMessage = nil
+        if isInterrupted {
+            // iOS can send .began without a corresponding .ended. An explicit
+            // Play can recover, but only the system can grant activation.
+            let selectedPorts = readOutputPortIDs()
+            do {
+                try activateSession()
+                isInterrupted = false
+                readRoute()
+                record("session_reactivated_on_play", details: routeDetails)
+                guard selectedPorts.isEmpty || selectedPorts == readOutputPortIDs() else {
+                    invalidatePreparedAudio()
+                    errorMessage = "The output changed while activating audio. Check the selected device, then tap Play."
+                    return
+                }
+            } catch {
+                record("session_reactivation_failed", details: diagnosticErrorFields(error))
+                errorMessage = "iOS could not activate audio. \(error.localizedDescription) Tap Play to retry."
+                return
+            }
         }
         readRoute()
-        guard preparedRouteKey == routeKey else {
-            record("play_blocked", details: ["reason": "route_changed"])
-            pause()
-            invalidatePreparedAudio()
-            errorMessage = "The output device changed. Review the audio routing, then prepare the track again."
-            return
-        }
         guard !routesLTC(track) || canOutputLTC else {
             record("play_blocked", details: ["reason": "unsafe_ltc_route"])
             errorMessage = ltcRouteProblem
             return
         }
+        guard !isPreparing, preparedFile != nil, preparedRouteKey == routeKey else {
+            let selectedPorts = readOutputPortIDs()
+            guard !selectedPorts.isEmpty else {
+                errorMessage = "iOS has no active audio output. Choose an output, then tap Play."
+                return
+            }
+            if !isPreparing { prepareCurrentTrack() }
+            pendingPlaybackPorts = selectedPorts
+            record("play_requested_during_preparation")
+            return
+        }
+        startFromPlayhead()
+    }
+
+    private func startFromPlayhead() {
+        guard let track else { return }
         if positionFrame >= track.durationFrames { positionFrame = track.firstPlayableFrame }
         beginPlayback()
     }
@@ -220,6 +244,7 @@ final class PlaybackController: ObservableObject {
     }
 
     private func pauseTransport() {
+        pendingPlaybackPorts = nil
         let position = currentFrame()
         playbackGeneration += 1
         audioNode?.stop()
@@ -346,10 +371,14 @@ final class PlaybackController: ObservableObject {
 
     private func configureSession() throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playback, mode: .default, options: [])
-        do { try session.setPreferredSampleRate(48_000) }
-        catch { record("preferred_sample_rate_failed", details: diagnosticErrorFields(error)) }
-        try session.setActive(true)
+        if session.category != .playback || session.mode != .default || !session.categoryOptions.isEmpty {
+            try session.setCategory(.playback, mode: .default, options: [])
+        }
+        if session.preferredSampleRate != 48_000 {
+            do { try session.setPreferredSampleRate(48_000) }
+            catch { record("preferred_sample_rate_failed", details: diagnosticErrorFields(error)) }
+        }
+        try activateSession()
         requestOutputChannels(session)
         readRoute()
     }
@@ -384,7 +413,7 @@ final class PlaybackController: ObservableObject {
         isPrepared = false
         preparationProgress = 0
         preparationTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled, self.preparationGeneration == generation else { return }
             var stage = "audio_session"
             do {
                 try self.configureSession()
@@ -413,7 +442,8 @@ final class PlaybackController: ObservableObject {
                     try? FileManager.default.removeItem(at: result.url)
                     if self.preparationGeneration == generation {
                         self.isPreparing = false
-                        self.errorMessage = "The audio output changed during preparation. Review routing and prepare the track again."
+                        self.pendingPlaybackPorts = nil
+                        self.errorMessage = "The audio output changed during preparation. Check the selected device, then tap Play."
                     }
                     return
                 }
@@ -431,15 +461,28 @@ final class PlaybackController: ObservableObject {
                     "sampleRate": String(result.sampleRate), "samples": String(result.sampleCount),
                     "channels": String(result.channelCount), "preRollSamples": String(result.preRollSamples)
                 ]) { _, value in value })
+                if let selectedPorts = self.pendingPlaybackPorts {
+                    self.pendingPlaybackPorts = nil
+                    if selectedPorts == self.readOutputPortIDs() {
+                        self.startFromPlayhead()
+                    } else {
+                        self.errorMessage = "The output changed during preparation. Check the selected device, then tap Play."
+                        self.record("pending_play_cancelled", details: ["reason": "route_changed"])
+                    }
+                }
             } catch is CancellationError {
                 self.record("preparation_cancelled", details: operation)
-                if self.preparationGeneration == generation { self.isPreparing = false }
+                if self.preparationGeneration == generation {
+                    self.isPreparing = false
+                    self.pendingPlaybackPorts = nil
+                }
             } catch {
                 guard self.preparationGeneration == generation else { return }
                 var failure = diagnosticErrorFields(error)
                 failure["stage"] = stage
                 self.record("preparation_failed", details: operation.merging(failure) { _, value in value })
                 self.isPreparing = false
+                self.pendingPlaybackPorts = nil
                 self.errorMessage = error.localizedDescription
             }
         }
@@ -475,7 +518,7 @@ final class PlaybackController: ObservableObject {
                 self.invalidatePreparedAudio()
                 self.readRoute()
                 self.record("engine_configuration_changed", details: self.routeDetails)
-                self.errorMessage = "The audio hardware configuration changed. Prepare the track again before playback."
+                self.channelRequestNote = "The audio hardware configuration changed. Check the selected output, then tap Play."
             }
         }
     }
@@ -485,7 +528,7 @@ final class PlaybackController: ObservableObject {
               let engine, let audioNode, !isPreparing, !isInterrupted else { return }
         guard preparedRouteKey == routeKey else {
             record("play_blocked", details: ["reason": "route_changed"])
-            errorMessage = "The output changed. Prepare the track for the current device."
+            errorMessage = "The output changed. Check the selected device, then tap Play."
             return
         }
         let sample = Int64((Double(positionFrame + track.effectivePreRollFrames)
@@ -519,10 +562,10 @@ final class PlaybackController: ObservableObject {
             segmentStart += Int64(count)
         }
         do {
-            try AVAudioSession.sharedInstance().setActive(true)
+            try activateSession()
             readRoute()
             guard preparedRouteKey == routeKey else {
-                throw PlaybackError.route("The audio route changed while starting. Review routing and prepare the track again.")
+                throw PlaybackError.route("The audio route changed while starting. Check the selected device, then tap Play.")
             }
             if !engine.isRunning { try engine.start() }
             audioNode.play()
@@ -585,6 +628,7 @@ final class PlaybackController: ObservableObject {
     }
 
     private func invalidatePreparedAudio() {
+        pendingPlaybackPorts = nil
         preparationGeneration += 1
         preparationTask?.cancel()
         preparationTask = nil
@@ -644,8 +688,8 @@ final class PlaybackController: ObservableObject {
                   let kind = AVAudioSession.InterruptionType(rawValue: raw) else { return }
             Task { @MainActor in
                 guard let self else { return }
-                self.pause()
                 self.isInterrupted = kind == .began
+                if kind == .began { self.pause() }
                 self.record(kind == .began ? "interruption_began" : "interruption_ended", details: [
                     "frame": String(self.positionFrame)
                 ])
@@ -662,7 +706,7 @@ final class PlaybackController: ObservableObject {
                 self.readRoute()
                 self.isInterrupted = false
                 self.record("media_services_reset", details: self.routeDetails)
-                self.errorMessage = "Audio services restarted. Prepare the track again before playback."
+                self.channelRequestNote = "Audio services restarted. Check the selected output, then tap Play."
             }
         })
         notifications.append(center.addObserver(

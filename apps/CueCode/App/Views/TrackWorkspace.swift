@@ -481,13 +481,12 @@ struct TrackWorkspace: View {
                 }
                 .accessibilityLabel("Previous frame")
                 Button { playback.toggle() } label: {
-                    Image(systemName: playback.isPlaying ? "pause.fill" :
-                          (playback.isPrepared ? "play.fill" : "arrow.triangle.2.circlepath"))
+                    Image(systemName: playback.isPlaying || playback.playAfterPreparation ? "pause.fill" : "play.fill")
                         .font(.title3.bold()).frame(minWidth: 60, minHeight: 44)
                         .foregroundStyle(CueTheme.background)
                         .background(CueTheme.accent, in: Capsule())
                 }
-                .accessibilityLabel(playback.isPlaying ? "Pause" : (playback.isPrepared ? "Play" : "Prepare audio"))
+                .accessibilityLabel(playback.playAfterPreparation ? "Cancel pending playback" : (playback.isPlaying ? "Pause" : "Play"))
                 .disabled(playback.isAwaitingDownload)
                 Button { playback.step(frames: 1) } label: {
                     Image(systemName: "forward.frame.fill").frame(width: 44, height: 46)
@@ -499,7 +498,7 @@ struct TrackWorkspace: View {
                 Text(playback.isPlaying ? "Play" : (playback.isPreparing ? "Prep" : (playback.isPrepared ? "Hold" : "Idle")))
                     .font(.caption2.bold()).foregroundStyle(CueTheme.muted)
             }
-            .buttonStyle(.plain).disabled(playback.isPreparing)
+            .buttonStyle(.plain)
             if playback.isPreparing {
                 ProgressView(value: playback.preparationProgress)
                     .accessibilityLabel("Preparing routed audio")

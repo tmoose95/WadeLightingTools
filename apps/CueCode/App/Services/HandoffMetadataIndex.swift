@@ -1,5 +1,42 @@
 import Foundation
 
+// FileProvider may report the same container as /var or /private/var. These
+// comparisons run on the main queue, so normalize lexically without filesystem I/O.
+private func metadataPath(_ url: URL) -> String {
+    let path = url.standardizedFileURL.path
+    return path.hasPrefix("/private/var/") ? String(path.dropFirst(8)) : path
+}
+
+private func logicalMetadataURL(_ url: URL) -> URL {
+    let name = url.lastPathComponent
+    if name.hasPrefix("."), name.hasSuffix(".icloud"), name.count > 8 {
+        return url.deletingLastPathComponent().appendingPathComponent(String(name.dropFirst().dropLast(7)))
+    }
+    return url
+}
+
+enum HandoffOrganizationFile: Equatable, Sendable {
+    case snapshot(URL)
+    case deletion(UUID)
+
+    static func parse(url: URL, root: URL) -> Self? {
+        let logical = logicalMetadataURL(url)
+        let name = logical.deletingPathExtension().lastPathComponent
+        guard let id = UUID(uuidString: name) else { return nil }
+        let parent = metadataPath(logical.deletingLastPathComponent())
+        switch logical.pathExtension {
+        case "cuecodeorganization":
+            let folder = root.appendingPathComponent("Organization")
+            guard parent == metadataPath(folder) else { return nil }
+            return .snapshot(folder.appendingPathComponent(logical.lastPathComponent))
+        case "cuecodedeleted":
+            guard parent == metadataPath(root.appendingPathComponent("DeletedProjects")) else { return nil }
+            return .deletion(id)
+        default: return nil
+        }
+    }
+}
+
 struct HandoffMetadataRecord: Equatable, Sendable {
     let url: URL
     let projectID: UUID
@@ -24,8 +61,9 @@ struct HandoffMetadataRecord: Equatable, Sendable {
         return "title-" + token + "." + titleExtension
     }
 
-    static func parse(url: URL, projects: URL, modified: Date, size: Int64 = 0, downloading: String = "",
+    static func parse(url incoming: URL, projects: URL, modified: Date, size: Int64 = 0, downloading: String = "",
                       uploaded: Bool? = nil, conflicted: Bool = false) -> Self? {
+        let url = logicalMetadataURL(incoming)
         let file = url.deletingPathExtension().lastPathComponent
         let parent = url.deletingLastPathComponent()
         let project: URL
@@ -49,13 +87,7 @@ struct HandoffMetadataRecord: Equatable, Sendable {
             name = title
         default: return nil
         }
-        // FileProvider and Foundation can return the same Apple container with /private/var
-        // or /var. Normalizing those aliases avoids filesystem probes on the main run loop.
-        func identity(_ url: URL) -> String {
-            let path = url.standardizedFileURL.path
-            return path.hasPrefix("/private/var/") ? String(path.dropFirst(8)) : path
-        }
-        guard identity(project.deletingLastPathComponent()) == identity(projects),
+        guard metadataPath(project.deletingLastPathComponent()) == metadataPath(projects),
               let projectID = UUID(uuidString: project.lastPathComponent) else { return nil }
         return Self(url: url, projectID: projectID, writerID: writer, title: name, modifiedAt: modified,
                     size: size, downloading: downloading, uploaded: uploaded, conflicted: conflicted)
@@ -71,6 +103,17 @@ final class HandoffMetadataIndex {
     private var observers: [NSObjectProtocol] = []
     private var key = ""
     private var projects: URL?
+    private struct OrganizationItem: Equatable {
+        let file: HandoffOrganizationFile
+        let modified: Date?
+        let size: Int64?
+        let downloadStatus: String?
+        let hasConflict: Bool
+        let downloadError: Int?
+    }
+    private var libraryItems: [String: OrganizationItem] = [:]
+    private var organizationFiles = Set<URL>()
+    private var deletedProjectIDs = Set<UUID>()
     private var ready = false
     private var generation = 0
     private var records: [URL: HandoffMetadataRecord] = [:]
@@ -88,10 +131,12 @@ final class HandoffMetadataIndex {
     struct Snapshot: Sendable {
         let records: [HandoffMetadataRecord]
         let gathered: Bool
+        var organizationFiles: Set<URL> = []
+        var deletedProjectIDs: Set<UUID> = []
     }
 
     func snapshot(in root: URL, account: String, waitForInitial: Bool, projectID: UUID? = nil) async throws -> Snapshot {
-        let identity = account + root.standardizedFileURL.path
+        let identity = account + metadataPath(root)
         if identity != key || query == nil { try start(identity: identity, root: root) }
         if waitForInitial && !ready {
             let id = UUID()
@@ -111,11 +156,12 @@ final class HandoffMetadataIndex {
         try Task.checkCancellation()
         guard key == identity else { throw HandoffTransportError.accountChanged }
         let selected = projectID.map { (byProject[$0] ?? []).compactMap { records[$0] } }
-        return Snapshot(records: selected ?? Array(records.values), gathered: ready)
+        return Snapshot(records: selected ?? Array(records.values), gathered: ready,
+                        organizationFiles: organizationFiles, deletedProjectIDs: deletedProjectIDs)
     }
 
     func changes(in root: URL, account: String, native: Bool) throws -> AsyncStream<Set<UUID>> {
-        let identity = account + root.standardizedFileURL.path
+        let identity = account + metadataPath(root)
         if native, identity != key || query == nil { try start(identity: identity, root: root) }
         let id = UUID()
         let (stream, continuation) = AsyncStream<Set<UUID>>.makeStream(bufferingPolicy: .bufferingNewest(8))
@@ -135,28 +181,33 @@ final class HandoffMetadataIndex {
     }
 
     func localWrite(root: URL, account: String, projectID: UUID) {
-        emit([projectID], to: account + root.standardizedFileURL.path)
+        emit([projectID], to: account + metadataPath(root))
+    }
+
+    func organizationChanged(root: URL, account: String) {
+        emit([], to: account + metadataPath(root))
     }
 
     /// Watch only an item that a caller actually requested. A current-song file
     /// becoming local wakes playback preparation without indexing an entire media library.
     func watchDownload(url: URL, projectID: UUID, root: URL, account: String) {
-        let identity = account + root.standardizedFileURL.path
+        let identity = account + metadataPath(root)
         guard identity == key, downloads[url] == nil, downloads.count < 8 else { return }
         let itemQuery = NSMetadataQuery()
         itemQuery.searchScopes = [NSMetadataQueryUbiquitousDocumentsScope]
-        itemQuery.predicate = NSPredicate(format: "%K == %@", NSMetadataItemFSNameKey, url.lastPathComponent)
+        itemQuery.predicate = NSPredicate(format: "%K == %@ OR %K == %@", NSMetadataItemFSNameKey,
+                                          url.lastPathComponent, NSMetadataItemFSNameKey, "." + url.lastPathComponent + ".icloud")
         itemQuery.notificationBatchingInterval = 0.25
         let center = NotificationCenter.default
         let listeners = [Notification.Name.NSMetadataQueryDidFinishGathering, .NSMetadataQueryDidUpdate].map { event in
             center.addObserver(forName: event, object: itemQuery, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self, let query = self.downloads[url]?.query else { return }
-                    let expected = url.pathComponents.suffix(5)
+                    let expected = metadataPath(logicalMetadataURL(url))
                     for index in 0..<query.resultCount {
                         guard let item = query.result(at: index) as? NSMetadataItem,
                               let found = item.value(forAttribute: NSMetadataItemURLKey) as? URL,
-                              found.pathComponents.suffix(5).elementsEqual(expected) else { continue }
+                              metadataPath(logicalMetadataURL(found)) == expected else { continue }
                         let status = item.value(forAttribute: NSMetadataUbiquitousItemDownloadingStatusKey) as? String
                         if status == NSMetadataUbiquitousItemDownloadingStatusCurrent ||
                             item.value(forAttribute: NSMetadataUbiquitousItemDownloadingErrorKey) != nil {
@@ -201,8 +252,11 @@ final class HandoffMetadataIndex {
         projects = root.appendingPathComponent("Projects", isDirectory: true)
         let latest = NSMetadataQuery()
         latest.searchScopes = [NSMetadataQueryUbiquitousDocumentsScope]
-        latest.predicate = NSPredicate(format: "%K LIKE %@ OR %K LIKE %@", NSMetadataItemFSNameKey, "*.cuecoderevision",
-                                       NSMetadataItemFSNameKey, "*." + HandoffMetadataRecord.titleExtension)
+        let extensions = ["cuecoderevision", HandoffMetadataRecord.titleExtension, "cuecodeorganization", "cuecodedeleted"]
+        latest.predicate = NSCompoundPredicate(orPredicateWithSubpredicates: extensions.flatMap { ext in
+            [NSPredicate(format: "%K LIKE %@", NSMetadataItemFSNameKey, "*." + ext),
+             NSPredicate(format: "%K LIKE %@", NSMetadataItemFSNameKey, "*." + ext + ".icloud")]
+        })
         latest.notificationBatchingInterval = 0.35
         let run = generation
         let center = NotificationCenter.default
@@ -237,6 +291,9 @@ final class HandoffMetadataIndex {
         ready = false
         records.removeAll()
         byProject.removeAll()
+        libraryItems.removeAll()
+        organizationFiles.removeAll()
+        deletedProjectIDs.removeAll()
         finish(.failure(HandoffTransportError.accountChanged))
     }
 
@@ -250,35 +307,78 @@ final class HandoffMetadataIndex {
             conflicted: item.value(forAttribute: NSMetadataUbiquitousItemHasUnresolvedConflictsKey) as? Bool ?? false)
     }
 
+    private func organizationItem(_ item: NSMetadataItem) -> (key: String, value: OrganizationItem)? {
+        guard let root = projects?.deletingLastPathComponent(),
+              let url = item.value(forAttribute: NSMetadataItemURLKey) as? URL,
+              let file = HandoffOrganizationFile.parse(url: url, root: root) else { return nil }
+        let value = OrganizationItem(file: file,
+            modified: item.value(forAttribute: NSMetadataItemFSContentChangeDateKey) as? Date,
+            size: (item.value(forAttribute: NSMetadataItemFSSizeKey) as? NSNumber)?.int64Value,
+            downloadStatus: item.value(forAttribute: NSMetadataUbiquitousItemDownloadingStatusKey) as? String,
+            hasConflict: item.value(forAttribute: NSMetadataUbiquitousItemHasUnresolvedConflictsKey) as? Bool ?? false,
+            downloadError: (item.value(forAttribute: NSMetadataUbiquitousItemDownloadingErrorKey) as? NSError)?.code)
+        // Keep placeholder and materialized entries independent until the provider removes each one.
+        return (metadataPath(url), value)
+    }
+
+    private func rebuildOrganizationSnapshot() {
+        organizationFiles.removeAll(keepingCapacity: true)
+        deletedProjectIDs.removeAll(keepingCapacity: true)
+        for item in libraryItems.values {
+            switch item.file {
+            case .snapshot(let url): organizationFiles.insert(url)
+            case .deletion(let id): deletedProjectIDs.insert(id)
+            }
+        }
+    }
+
     private func receive(_ note: Notification) {
         guard let query else { return }
         let initial = note.name == .NSMetadataQueryDidFinishGathering
         query.disableUpdates()
         defer { query.enableUpdates() }
         var changed = Set<UUID>()
+        var fullRefresh = initial
         let info = note.userInfo ?? [:]
         if initial || [NSMetadataQueryUpdateAddedItemsKey, NSMetadataQueryUpdateChangedItemsKey, NSMetadataQueryUpdateRemovedItemsKey]
             .allSatisfy({ info[$0] == nil }) {
             let previous = records
+            let previousLibrary = libraryItems
+            libraryItems.removeAll(keepingCapacity: true)
             records.removeAll(keepingCapacity: true)
             byProject.removeAll(keepingCapacity: true)
             for index in 0..<query.resultCount {
-                guard let item = query.result(at: index) as? NSMetadataItem, let value = record(item) else { continue }
+                guard let item = query.result(at: index) as? NSMetadataItem else { continue }
+                if let entry = organizationItem(item) {
+                    libraryItems[entry.key] = entry.value
+                    continue
+                }
+                guard let value = record(item) else { continue }
                 records[value.url] = value
                 byProject[value.projectID, default: []].insert(value.url)
                 if previous[value.url] != value { changed.insert(value.projectID) }
             }
+            if libraryItems != previousLibrary { fullRefresh = true }
             for (url, old) in previous where records[url] == nil { changed.insert(old.projectID) }
         } else {
             for item in info[NSMetadataQueryUpdateRemovedItemsKey] as? [NSMetadataItem] ?? [] {
-                if let url = item.value(forAttribute: NSMetadataItemURLKey) as? URL,
-                   let old = records.removeValue(forKey: url) {
-                    byProject[old.projectID]?.remove(url)
+                guard let url = item.value(forAttribute: NSMetadataItemURLKey) as? URL else { continue }
+                if libraryItems.removeValue(forKey: metadataPath(url)) != nil { fullRefresh = true }
+                let logical = logicalMetadataURL(url)
+                if let old = records.removeValue(forKey: logical) {
+                    byProject[old.projectID]?.remove(logical)
                     changed.insert(old.projectID)
                 }
             }
             for kind in [NSMetadataQueryUpdateAddedItemsKey, NSMetadataQueryUpdateChangedItemsKey] {
                 for item in info[kind] as? [NSMetadataItem] ?? [] {
+                    if let entry = organizationItem(item) {
+                        if libraryItems[entry.key] != entry.value || kind == NSMetadataQueryUpdateChangedItemsKey {
+                            libraryItems[entry.key] = entry.value
+                            fullRefresh = true
+                        }
+                        continue
+                    }
                     guard let value = record(item), records[value.url] != value else { continue }
                     records[value.url] = value
                     byProject[value.projectID, default: []].insert(value.url)
@@ -290,7 +390,10 @@ final class HandoffMetadataIndex {
             ready = true
             finish(.success(()))
         }
-        if initial || !changed.isEmpty { emit(changed, to: key) }
+        if fullRefresh {
+            rebuildOrganizationSnapshot()
+            emit([], to: key)
+        } else if !changed.isEmpty { emit(changed, to: key) }
     }
 
     private func finish(_ result: Result<Void, Error>) {

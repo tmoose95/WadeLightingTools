@@ -80,6 +80,7 @@ final class ProjectHandoffSync: ObservableObject {
         self.playback = playback
         playback.onHandoffPosition = { [weak self] value in self?.remember(value) }
         do {
+            reconcileDeletedProjects()
             if let id = store.activeProjectID {
                 try recoverInstalledCheckpoint(for: store.project)
                 if let saved = try load(id: id) {
@@ -332,6 +333,7 @@ final class ProjectHandoffSync: ObservableObject {
             }
             do {
                 let identity = try await account(generation)
+                try await syncOrganization(identity: identity, generation: generation)
                 let entries = try await transport.catalog(expectedAccountID: identity)
                 try check(generation)
                 catalogEntries = Dictionary(uniqueKeysWithValues: entries.map { ($0.projectID, $0) })
@@ -344,10 +346,10 @@ final class ProjectHandoffSync: ObservableObject {
         catalogJob = (id, task)
     }
 
-    func createProject(named name: String) async throws {
+    func createProject(named name: String, in folderID: UUID? = nil) async throws {
         guard let store else { throw ProjectHandoffError.invalidManifest }
         try leaveCurrentProject()
-        _ = try store.createProject(named: name)
+        _ = try store.createProject(named: name, in: folderID)
         active = nil
         conflicts = []
         conflictCount = 0
@@ -359,8 +361,113 @@ final class ProjectHandoffSync: ObservableObject {
         log.record("sync", "project_created", details: ["trigger": "user"])
     }
 
+    @discardableResult func createFolder(named name: String) async throws -> UUID {
+        guard let store else { throw LocalLibraryError.noSelection }
+        let id = try store.createFolder(named: name)
+        startCatalog(recheck: true)
+        return id
+    }
+
+    func renameFolder(_ id: UUID, to name: String) async throws {
+        guard let store else { throw LocalLibraryError.noSelection }
+        try store.renameFolder(id, to: name)
+        startCatalog(recheck: true)
+    }
+
+    func deleteFolder(_ id: UUID) async throws {
+        guard let store else { throw LocalLibraryError.noSelection }
+        try store.deleteFolder(id)
+        startCatalog(recheck: true)
+    }
+
+    func moveProject(_ id: UUID, to folderID: UUID?) async throws {
+        guard let store else { throw LocalLibraryError.noSelection }
+        try store.moveProject(id, to: folderID)
+        startCatalog(recheck: true)
+    }
+
+    func deleteProject(_ id: UUID) async throws {
+        guard let store else { throw LocalLibraryError.noSelection }
+        let wasSelected = store.activeProjectID == id
+        try store.deleteProject(id)
+        reconcileDeletedProjects(selectionRemoved: wasSelected)
+        updateChoices()
+        startCatalog(recheck: true)
+    }
+
+    private func syncOrganization(identity: String, generation: Int) async throws {
+        guard let store else { return }
+        do {
+            let incoming = try await transport.syncOrganization(store.organization, expectedAccountID: identity)
+            try check(generation)
+            try applyOrganization(incoming)
+        } catch HandoffTransportError.downloadPending(let filename) {
+            // Permanent zero-byte markers are authoritative even when a different
+            // device's folder/assignment snapshot still needs to download.
+            try check(generation)
+            let deleted = try await transport.observedDeletedProjectIDs(expectedAccountID: identity)
+            try check(generation)
+            try applyDeletions(deleted)
+            throw HandoffTransportError.downloadPending(filename)
+        }
+    }
+
+    private func applyOrganization(_ incoming: ProjectOrganization) throws {
+        guard let store, incoming != store.organization else { return }
+        let selected = store.activeProjectID
+        // Include local edits that happened while the account or metadata was loading.
+        try store.applyOrganization(incoming)
+        reconcileDeletedProjects(selectionRemoved: selected != nil && store.activeProjectID == nil)
+        updateChoices()
+    }
+
+    private func applyDeletions(_ ids: Set<UUID>) throws {
+        guard !ids.isEmpty, let store, !ids.isSubset(of: store.organization.deletedProjectIDs) else { return }
+        var changes = ProjectOrganization()
+        for id in ids { changes.deleteProject(id) }
+        try applyOrganization(changes)
+    }
+
+    private func reconcileDeletedProjects(selectionRemoved: Bool = false) {
+        guard let deleted = store?.organization.deletedProjectIDs, !deleted.isEmpty else { return }
+        if !outbox.isDisjoint(with: deleted) { outbox.subtract(deleted); persistOutbox() }
+        for id in deleted {
+            remoteHeads[id] = nil
+            catalogEntries[id] = nil
+            publishedHeads[id] = nil
+            appliedVersions[id] = nil
+        }
+        if let id = requestedProject, deleted.contains(id) { requestedProject = nil }
+        if let work = running, deleted.contains(work.project) {
+            work.task.cancel()
+            running = nil
+            isSyncing = false
+        }
+        if let work = transfers, let id = work.project, deleted.contains(id) {
+            work.task.cancel()
+            transfers = nil
+            transferAgain = false
+        }
+        if let resume = defaults.string(forKey: "handoff.lastCloudProject"),
+           let id = UUID(uuidString: resume), deleted.contains(id) { defaults.removeObject(forKey: "handoff.lastCloudProject") }
+        if selectionRemoved || active.map({ deleted.contains($0.manifest.projectID) }) == true {
+            applying = true
+            playback?.unload()
+            active = nil
+            position = nil
+            checkpointProject = nil
+            checkpointMark = nil
+            conflicts = []
+            conflictCount = 0
+            selectedMediaStatus = nil
+            downloadingSelectedMedia = false
+            applying = false
+        }
+    }
+
     func openProject(_ id: UUID) async throws {
         guard let store else { throw ProjectHandoffError.invalidManifest }
+        guard !store.organization.deletedProjectIDs.contains(id) else { throw ProjectOrganizationError.deletedProject }
         if id != store.activeProjectID { try leaveCurrentProject() }
         else if playback?.isPlaying == true { playback?.pause() }
         if !enabled || accountChanged {
@@ -371,6 +478,9 @@ final class ProjectHandoffSync: ObservableObject {
         do {
             try await fetchSelected(trigger: "project_open")
             startTransfers()
+        } catch ProjectOrganizationError.deletedProject {
+            try applyDeletions([id])
+            throw ProjectOrganizationError.deletedProject
         } catch {
             if !(error is CancellationError), requestedProject == id, store.projects.contains(where: { $0.id == id }) {
                 try openLocal(id)
@@ -383,6 +493,7 @@ final class ProjectHandoffSync: ObservableObject {
 
     func renameProject(_ id: UUID, to name: String) async throws {
         guard let store else { throw ProjectHandoffError.invalidManifest }
+        guard !store.organization.deletedProjectIDs.contains(id) else { throw ProjectOrganizationError.deletedProject }
         let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if let choice = projects.first(where: { $0.id == id }), choice.name == value { return }
         if !store.projects.contains(where: { $0.id == id }) {
@@ -434,6 +545,9 @@ final class ProjectHandoffSync: ObservableObject {
     /// and foreground refresh apply the manifest before starting those transfers.
     func synchronize(open requested: UUID? = nil) async throws {
         guard enabled, !accountChanged else { return }
+        let generation = epoch
+        let identity = try await account(generation)
+        try await syncOrganization(identity: identity, generation: generation)
         if let requested { try await openProject(requested) }
         else { try await fetchSelected(trigger: "manual") }
         try await waitForTransfers()
@@ -449,7 +563,14 @@ final class ProjectHandoffSync: ObservableObject {
         try Task.checkCancellation()
         guard target == (requestedProject ?? store.activeProjectID) else { throw CancellationError() }
         let id = UUID(), generation = epoch
-        let task = Task { try await self.applyNewest(target, generation: generation, trigger: trigger) }
+        let task = Task {
+            do { try await self.applyNewest(target, generation: generation, trigger: trigger) }
+            catch ProjectOrganizationError.deletedProject {
+                try self.check(generation)
+                try self.applyDeletions([target])
+                if trigger == "project_open" { throw ProjectOrganizationError.deletedProject }
+            }
+        }
         running = (id, target, task)
         isSyncing = true
         defer { if running?.id == id { running = nil; isSyncing = false } }
@@ -471,6 +592,7 @@ final class ProjectHandoffSync: ObservableObject {
         } else { cloud = known?.manifest }
         try check(generation)
         guard target == (requestedProject ?? store.activeProjectID) else { throw CancellationError() }
+        guard !store.organization.deletedProjectIDs.contains(target) else { throw ProjectOrganizationError.deletedProject }
         remoteHeads[target] = (latest.version, cloud)
         if latest.revisions == nil, appliedVersions[target] == latest.version,
            target == store.activeProjectID, !outbox.contains(target),
@@ -599,6 +721,7 @@ final class ProjectHandoffSync: ObservableObject {
 
     private func file(for id: UUID) throws -> URL {
         guard let store else { throw ProjectHandoffError.invalidManifest }
+        guard !store.organization.deletedProjectIDs.contains(id) else { throw ProjectOrganizationError.deletedProject }
         return store.directoryURL.appendingPathComponent("Handoff/\(id.uuidString)/checkpoint.json")
     }
 
@@ -643,7 +766,7 @@ final class ProjectHandoffSync: ObservableObject {
     }
 
     private func snapshot(for id: UUID) throws -> LocalHandoff? {
-        guard let store else { return nil }
+        guard let store, !store.organization.deletedProjectIDs.contains(id) else { return nil }
         if id == store.activeProjectID { _ = try checkpoint(); return active }
         guard store.projects.contains(where: { $0.id == id }) else { return try load(id: id) }
         let project = try store.localProject(id)
@@ -685,7 +808,7 @@ final class ProjectHandoffSync: ObservableObject {
                 isInCloud: cloud != nil || (enabled && remoteHeads[entry.id]?.manifest != nil))
         }
         if enabled, !accountChanged {
-            for entry in catalogEntries.values where choices[entry.projectID] == nil {
+            for entry in catalogEntries.values where choices[entry.projectID] == nil && !store.organization.deletedProjectIDs.contains(entry.projectID) {
                 choices[entry.projectID] = HandoffProjectChoice(id: entry.projectID,
                     name: entry.name ?? "iCloud project · " + String(entry.projectID.uuidString.prefix(6)),
                     updatedAt: entry.modifiedAt, isLocal: false, isInCloud: true)
@@ -698,6 +821,7 @@ final class ProjectHandoffSync: ObservableObject {
     }
 
     private func markDirty(_ id: UUID) {
+        guard store?.organization.deletedProjectIDs.contains(id) == false else { return }
         if outbox.insert(id).inserted { persistOutbox() }
     }
 
@@ -781,7 +905,10 @@ final class ProjectHandoffSync: ObservableObject {
                                                          deviceID: device, expectedAccountID: identity)
                     }
                     try check(generation)
-                    publishedHeads[id] = saved.revision
+                    if !store.organization.deletedProjectIDs.contains(id) { publishedHeads[id] = saved.revision }
+                } catch ProjectOrganizationError.deletedProject {
+                    try check(generation)
+                    try applyDeletions([id])
                 } catch {
                     try check(generation)
                     firstError = firstError ?? error

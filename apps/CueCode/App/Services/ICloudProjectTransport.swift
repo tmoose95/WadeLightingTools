@@ -56,6 +56,8 @@ actor ICloudProjectTransport {
     var mediaHashPasses: Int { diskFingerprintCount }
     private var lastAccount: String?
     private var cachedRevisions: [URL: (version: String, data: Data)] = [:]
+    private var cachedOrganizations: [URL: (stamp: FileStamp, value: ProjectOrganization)] = [:]
+    private var deletedProjects: Set<UUID> = []
     private var cachedDigests: [URL: (stamp: FileStamp, digest: String)] = [:]
     private var cachedReferences: [URL: (stamp: FileStamp, reference: MediaReference)] = [:]
     private var publishedTitles: [URL: String] = [:]
@@ -160,6 +162,8 @@ actor ICloudProjectTransport {
         let account = try accountIdentifier()
         if let expected, expected != account { throw HandoffTransportError.accountChanged }
         if account != lastAccount {
+            cachedOrganizations.removeAll()
+            deletedProjects.removeAll()
             cachedRevisions.removeAll()
             cachedDigests.removeAll()
             cachedReferences.removeAll()
@@ -187,6 +191,108 @@ actor ICloudProjectTransport {
     private func diskEntries(_ directory: URL) throws -> [URL] {
         guard manager.fileExists(atPath: directory.path) else { return [] }
         return try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+    }
+
+    private func organizationItems(in directory: URL, extension suffix: String) throws -> [URL] {
+        try diskEntries(directory).compactMap { entry in
+            var name = entry.lastPathComponent
+            if name.hasPrefix("."), name.hasSuffix(".icloud") { name = String(name.dropFirst().dropLast(7)) }
+            let url = directory.appendingPathComponent(name)
+            guard url.pathExtension == suffix, UUID(uuidString: url.deletingPathExtension().lastPathComponent) != nil else { return nil }
+            return url
+        }
+    }
+
+    private func deletionURL(_ id: UUID, root: URL) -> URL {
+        root.appendingPathComponent("DeletedProjects").appendingPathComponent(id.uuidString + ".cuecodedeleted")
+    }
+
+    private func requireLiveProject(_ id: UUID, at target: Location) throws {
+        try checkAccount(target.account)
+        if deletedProjects.contains(id) || existsInCloud(deletionURL(id, root: target.root)) {
+            throw ProjectOrganizationError.deletedProject
+        }
+    }
+
+    /// Marker filenames are available independently of another device's folder
+    /// snapshot. The coordinator can apply removals while that download is pending.
+    func observedDeletedProjectIDs(expectedAccountID: String) throws -> Set<UUID> {
+        _ = try location(expectedAccountID)
+        return deletedProjects
+    }
+
+    private func readOrganizationFile(_ path: URL) throws -> ProjectOrganization {
+        try requireDownloaded(path)
+        let stamp = try fileStamp(path)
+        if let cached = cachedOrganizations[path], cached.stamp == stamp { return cached.value }
+        let value = try readCloud(path) { try JSONDecoder().decode(ProjectOrganization.self, from: Data(contentsOf: $0)) }
+        cachedOrganizations[path] = (stamp, value)
+        return value
+    }
+
+    /// One small snapshot per writer avoids concurrent replacement by other devices.
+    /// A zero-byte deletion marker is discoverable even before a snapshot downloads.
+    func syncOrganization(_ local: ProjectOrganization, expectedAccountID: String? = nil) async throws -> ProjectOrganization {
+        let target = try location(expectedAccountID)
+        let directory = target.root.appendingPathComponent("Organization")
+        let mine = directory.appendingPathComponent(installationID.uuidString + ".cuecodeorganization")
+        var paths = Set(try organizationItems(in: directory, extension: "cuecodeorganization"))
+        let markers = try organizationItems(in: target.root.appendingPathComponent("DeletedProjects"), extension: "cuecodedeleted")
+        var visibleMarkers = Set(markers.compactMap { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) })
+        if replica == nil {
+            let index = try await HandoffMetadataIndex.shared.snapshot(in: target.root, account: target.account, waitForInitial: false)
+            try checkAccount(target.account)
+            paths.formUnion(index.organizationFiles)
+            visibleMarkers.formUnion(index.deletedProjectIDs)
+        }
+        deletedProjects.formUnion(visibleMarkers)
+        var wrote = false
+        for id in local.deletedProjectIDs.subtracting(visibleMarkers) {
+            let marker = deletionURL(id, root: target.root)
+            if !existsInCloud(marker) {
+                try coordinatedWrite(marker) { url in
+                    try self.checkAccount(target.account)
+                    if !self.existsInCloud(url) {
+                        try Data().write(to: url, options: .atomic)
+                        wrote = true
+                    }
+                }
+            }
+            deletedProjects.insert(id)
+        }
+        var remote = ProjectOrganization()
+        for path in paths {
+            try checkAccount(target.account)
+            remote = try remote.merging(readOrganizationFile(path))
+            if replica == nil {
+                for conflict in NSFileVersion.unresolvedConflictVersionsOfItem(at: path) ?? [] {
+                    let value = try JSONDecoder().decode(ProjectOrganization.self, from: Data(contentsOf: conflict.url))
+                    remote = try remote.merging(value)
+                }
+            }
+        }
+        var merged = try remote.merging(local)
+        for id in deletedProjects { merged.deleteProject(id) }
+        if merged != remote {
+            try coordinatedWrite(mine) { url in
+                try self.checkAccount(target.account)
+                if self.existsInCloud(url) {
+                    try self.requireDownloaded(url)
+                    let current = try JSONDecoder().decode(ProjectOrganization.self, from: Data(contentsOf: url))
+                    merged = try merged.merging(current)
+                    if current == merged { return }
+                }
+                try Self.encode(merged).write(to: url, options: .atomic)
+                wrote = true
+            }
+        }
+        deletedProjects.formUnion(merged.deletedProjectIDs)
+        try checkAccount(target.account)
+        if wrote {
+            await HandoffMetadataIndex.shared.organizationChanged(root: target.root, account: target.account)
+            try checkAccount(target.account)
+        }
+        return merged
     }
 
     private func revisionID(for url: URL) -> UUID? {
@@ -218,8 +324,11 @@ actor ICloudProjectTransport {
         let target = try location(expectedAccountID)
         let records: [HandoffMetadataRecord]
         if replica == nil {
-            records = try await HandoffMetadataIndex.shared.snapshot(in: target.root, account: target.account,
-                                                                     waitForInitial: true).records
+            let index = try await HandoffMetadataIndex.shared.snapshot(in: target.root, account: target.account,
+                                                                       waitForInitial: true)
+            try checkAccount(target.account)
+            deletedProjects.formUnion(index.deletedProjectIDs)
+            records = index.records
         } else {
             let projects = target.root.appendingPathComponent("Projects")
             var local: [HandoffMetadataRecord] = []
@@ -239,7 +348,10 @@ actor ICloudProjectTransport {
             records = local
         }
         try checkAccount(target.account)
+        let markers = try organizationItems(in: target.root.appendingPathComponent("DeletedProjects"), extension: "cuecodedeleted")
+        deletedProjects.formUnion(markers.compactMap { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) })
         return Dictionary(grouping: records, by: \.projectID).compactMap { id, items in
+            guard !deletedProjects.contains(id) else { return nil }
             let heads = items.filter { $0.title == nil }.sorted { a, b in
                 a.modifiedAt == b.modifiedAt ? a.writerID.uuidString > b.writerID.uuidString : a.modifiedAt > b.modifiedAt
             }
@@ -260,6 +372,7 @@ actor ICloudProjectTransport {
     func readLatest(projectID: UUID, since previousVersion: String? = nil,
                     expectedAccountID: String? = nil) async throws -> HandoffHeadSnapshot {
         let target = try location(expectedAccountID)
+        try requireLiveProject(projectID, at: target)
         let folder = projectFolder(projectID, at: target.root)
         let state: HandoffMetadataIndex.Snapshot
         if replica == nil {
@@ -269,6 +382,8 @@ actor ICloudProjectTransport {
             state = HandoffMetadataIndex.Snapshot(records: [], gathered: true)
         }
         try checkAccount(target.account)
+        deletedProjects.formUnion(state.deletedProjectIDs)
+        try requireLiveProject(projectID, at: target)
         var cloud: [UUID: HandoffMetadataRecord] = [:]
         for item in state.records where item.title == nil { cloud[item.writerID] = item }
         let disk = try diskRevisions(in: folder)
@@ -326,6 +441,7 @@ actor ICloudProjectTransport {
     func publishMetadata(revision: Data, id: UUID, projectID: UUID, media: [String],
                          localMediaDirectory: URL, deviceID: UUID? = nil, expectedAccountID: String? = nil) throws {
         let target = try location(expectedAccountID)
+        try requireLiveProject(projectID, at: target)
         let folder = projectFolder(projectID, at: target.root)
         let proposed = try JSONDecoder().decode(ProjectHandoff.self, from: revision)
         guard proposed.projectID == projectID else { throw HandoffTransportError.conflictingRevision }
@@ -357,6 +473,7 @@ actor ICloudProjectTransport {
         var savedName: String?
         var headChanged = false
         try coordinatedWrite(path) { destination in
+            try self.requireLiveProject(projectID, at: target)
             var merged = proposed
             var conflicts: [NSFileVersion] = []
             var previous: Head?
@@ -412,6 +529,7 @@ actor ICloudProjectTransport {
 
     func hasPendingUploads(projectID: UUID, expectedAccountID: String? = nil) throws -> Bool {
         let target = try location(expectedAccountID)
+        try requireLiveProject(projectID, at: target)
         return try diskEntries(pendingDirectory(projectID: projectID, account: target.account)).contains { $0.pathExtension == "json" }
     }
 
@@ -420,6 +538,7 @@ actor ICloudProjectTransport {
     func resumePendingUploads(projectID: UUID, localMediaDirectory: URL, prioritizing filenames: [String] = [],
                               expectedAccountID: String? = nil) throws {
         let target = try location(expectedAccountID)
+        try requireLiveProject(projectID, at: target)
         let folder = projectFolder(projectID, at: target.root)
         var firstError: Error?
         let preferred = Set(filenames.map { Self.hash(Data($0.utf8)) + ".json" })
@@ -429,7 +548,7 @@ actor ICloudProjectTransport {
                 return first != second ? first : a.lastPathComponent < b.lastPathComponent
             }
         for job in jobs {
-            try checkAccount(target.account)
+            try requireLiveProject(projectID, at: target)
             do {
                 guard manager.fileExists(atPath: job.path) else { continue }
                 let ref = try JSONDecoder().decode(MediaReference.self, from: Data(contentsOf: job))
@@ -443,7 +562,7 @@ actor ICloudProjectTransport {
                     }
                     try coordinatedWrite(blob) { destination in
                         guard !self.existsInCloud(destination) else { return }
-                        try self.stageCopy(source, to: destination, reference: ref, account: target.account)
+                        try self.stageCopy(source, to: destination, reference: ref, projectID: projectID, location: target)
                     }
                     Task { @MainActor in
                         HandoffMetadataIndex.shared.localWrite(root: target.root, account: target.account, projectID: projectID)
@@ -508,10 +627,11 @@ actor ICloudProjectTransport {
     func prepareMedia(_ filenames: [String], projectID: UUID, in localMediaDirectory: URL,
                       expectedAccountID: String? = nil) throws {
         let target = try location(expectedAccountID)
+        try requireLiveProject(projectID, at: target)
         let folder = projectFolder(projectID, at: target.root)
         try manager.createDirectory(at: localMediaDirectory, withIntermediateDirectories: true)
         for filename in Set(filenames).sorted() {
-            try checkAccount(target.account)
+            try requireLiveProject(projectID, at: target)
             try validate(filename)
             let ref = try readReference(filename, in: folder)
             let destination = localMediaDirectory.appendingPathComponent(filename)
@@ -527,7 +647,7 @@ actor ICloudProjectTransport {
                 throw HandoffTransportError.downloadPending(filename)
             }
             try readCloud(blob) { source in
-                try self.stageCopy(source, to: destination, reference: ref, account: target.account)
+                try self.stageCopy(source, to: destination, reference: ref, projectID: projectID, location: target)
             }
         }
         try checkAccount(target.account)
@@ -674,7 +794,8 @@ actor ICloudProjectTransport {
         return (Self.hex(hash.finalize()), total)
     }
 
-    private func stageCopy(_ source: URL, to destination: URL, reference: MediaReference, account: String) throws {
+    private func stageCopy(_ source: URL, to destination: URL, reference: MediaReference,
+                           projectID: UUID, location: Location) throws {
         // An Apple-managed staging directory is on the destination volume, outside
         // the document namespace. A process killed mid-copy never publishes a partial blob.
         let staging = try manager.url(for: .itemReplacementDirectory, in: .userDomainMask,
@@ -694,7 +815,7 @@ actor ICloudProjectTransport {
         guard measured.digest == reference.sha256, measured.count == reference.size else {
             throw HandoffTransportError.corruptAttachment
         }
-        try checkAccount(account)
+        try requireLiveProject(projectID, at: location)
         do {
             try manager.moveItem(at: temporary, to: destination)
         } catch {
